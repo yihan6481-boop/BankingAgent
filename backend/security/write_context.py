@@ -3,7 +3,7 @@
 The services are the last line of defence: even a call that somehow reaches a
 service function directly must present a durable, single-use authorization
 grant bound to the acting principal, the session and the exact action
-parameters.  Consumption happens *inside* the service's ``BEGIN IMMEDIATE``
+parameters.  Consumption happens *inside* the service's ``owner lock``
 transaction, so:
 
 * an authorization cannot be spent without the business write, and
@@ -30,9 +30,16 @@ class SecurityAuditContext:
     """Audit fields attached to one confirmed write stage."""
 
     __slots__ = (
-        "action", "policy_version", "permission_level", "decision_id",
-        "challenge_id", "strong_auth_method", "reason_codes", "task_id",
-        "step_id", "request_id",
+        "action",
+        "policy_version",
+        "permission_level",
+        "decision_id",
+        "challenge_id",
+        "strong_auth_method",
+        "reason_codes",
+        "task_id",
+        "step_id",
+        "request_id",
     )
 
     def __init__(
@@ -62,18 +69,14 @@ class SecurityAuditContext:
 
 
 def authorization_failure(message: str | None = None, code: str | None = None) -> dict:
-    result = make_result(
-        False, message or AUTHORIZATION_REQUIRED_MESSAGE, None
-    )
+    result = make_result(False, message or AUTHORIZATION_REQUIRED_MESSAGE, None)
     result["error_code"] = code or "authorization_required"
     return result
 
 
 def require_write_context(context) -> WriteSecurityContext:
     if context is None or not isinstance(context, WriteSecurityContext):
-        raise AuthorizationError(
-            "authorization_required", AUTHORIZATION_REQUIRED_MESSAGE
-        )
+        raise AuthorizationError("authorization_required", AUTHORIZATION_REQUIRED_MESSAGE)
     return context
 
 
@@ -88,26 +91,38 @@ def assert_write_authorization(
     """Verify + consume the grant in the caller's open transaction."""
     require_write_context(context)
     from .service import current_security_config
+
     config = current_security_config()
-    if config.authentication_mode == 'secure':
+    if config.authentication_mode == "secure":
         from .policy import RiskEngine
+
         policy = context.policy_engine or RiskEngine(config)
         current = policy.evaluate(action, context.principal, arguments)
-        row = connection.execute('SELECT * FROM security_authorizations WHERE authorization_id=?',
-                                 (context.grant.authorization_id,)).fetchone()
+        row = connection.execute(
+            "SELECT * FROM security_authorizations WHERE authorization_id=%s",
+            (context.grant.authorization_id,),
+        ).fetchone()
         from .payment_auth import enabled as payment_enabled
-        method='payment' if payment_enabled() else 'totp'
-        if current.requires_strong_auth and (row is None or not row['challenge_id'] or row['strong_auth_method'] != method):
-            raise AuthorizationError('independent_factor_required', '安全模式red操作必须经过独立TOTP')
+
+        method = "payment" if payment_enabled() else "totp"
+        if current.requires_strong_auth and (
+            row is None or not row["challenge_id"] or row["strong_auth_method"] != method
+        ):
+            raise AuthorizationError(
+                "independent_factor_required", "安全模式red操作必须经过独立TOTP"
+            )
         if payment_enabled() and current.requires_strong_auth:
             from .service import get_security_services
             from .strong_auth import StrongAuthError
-            try:get_security_services().payment_auth.assert_requirements(row['challenge_id'],current,arguments,connection)
-            except StrongAuthError as error:raise AuthorizationError(error.code,error.message) from None
+
+            try:
+                get_security_services().payment_auth.assert_requirements(
+                    row["challenge_id"], current, arguments, connection
+                )
+            except StrongAuthError as error:
+                raise AuthorizationError(error.code, error.message) from None
     digest = compute_action_digest(action, arguments)
-    consume_authorization(
-        connection, context, action=action, action_digest=digest, now=now
-    )
+    consume_authorization(connection, context, action=action, action_digest=digest, now=now)
     return context.grant
 
 
@@ -138,9 +153,7 @@ def assert_permission_not_escalated(context, action: str, arguments: dict, polic
         current = policy.evaluate(action, context.principal, arguments)
     except PolicyError:
         # 缺少安全事实时 fail closed
-        raise PermissionEscalated(
-            "无法重新确认权限等级，已停止执行；请重新预览并确认"
-        )
+        raise PermissionEscalated("无法重新确认权限等级，已停止执行；请重新预览并确认")
     if level_rank(current.permission_level) > level_rank(grant.permission_level):
         raise PermissionEscalated(
             "等待确认期间权限等级已升级（"

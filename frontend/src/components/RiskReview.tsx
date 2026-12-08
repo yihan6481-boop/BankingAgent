@@ -5,7 +5,7 @@ import { BottomSheet } from './BottomSheet'
 type Review={state:string;version?:string;revision?:number;choice:string|null;signals:{code:string;label:string;count?:number;sample_size?:number;threshold_cents?:number}[];semantic_clues:{kind:string;label:string;quote:string}[];limitations:string[];sample_size?:number;scope?:string}
 export function RiskReview({sid,taskId,revision,onSupport,onModify}:{sid:string;taskId:string;revision:number;onSupport?:()=>void;onModify?:()=>void}){
  const [review,setReview]=useState<Review|null>(null),[closed,setClosed]=useState(false),[manual,setManual]=useState(false),[note,setNote]=useState('')
- const path=`/secure/sessions/${encodeURIComponent(sid)}/mobile/risk/${taskId}`
+ const path=`/me/mobile/risk/${taskId}`
  useEffect(()=>{let live=true;setReview(null);setClosed(false);setManual(false);setNote('');void request<Review>(path,sid).then(v=>{if(live)setReview(v)}).catch(()=>{if(live)setReview({state:'unavailable',choice:null,signals:[],semantic_clues:[],limitations:[]})});return()=>{live=false}},[path,sid,revision])
  const choose=async(choice:'continue'|'modify'|'dismiss'|'support')=>{
   setClosed(true);setManual(false)

@@ -1,3 +1,4 @@
+import {authHeaders} from './client'
 import { request, ApiError } from './client'
 export const BILL_CONFIRM_TEXT = '确认导入已核对账单' as const
 export interface BillValue {
@@ -17,9 +18,9 @@ export interface BillResult {
   coverage: string; records: {document_id: string; row_id: string; revision: number}[]
   totals: {purchase_expense_cents: number; other_expense_cents: number; refund_cents: number; income_cents: number; excluded_count: number}
 }
-const path = (sid: string) => `/secure/sessions/${encodeURIComponent(sid)}/bills`
+const path = '/me/bills'
 async function call<T>(sid: string, suffix = '', method = 'GET', body?: unknown) {
-  return (await request<{data: T}>(path(sid) + suffix, sid, method, body)).data
+  return (await request<{data: T}>(path + suffix, sid, method, body)).data
 }
 export const bills = {
   list: (sid: string) => call<{documents: BillSummary[]; has_more: boolean}>(sid),
@@ -34,7 +35,7 @@ export const bills = {
   delete: (sid: string, d: BillDocument) => call(sid, '/' + d.document_id + '?revision=' + d.revision, 'DELETE'),
   async image(sid: string, id: string) {
     const base = (import.meta.env.VITE_API_BASE || '/api').replace(/\/$/, '')
-    const r = await fetch(base + path(sid) + '/' + id + '/image', {cache: 'no-store', headers: {Authorization: `Bearer ${sid}`}})
+    const r = await fetch(base + path + '/' + id + '/image', {cache: 'no-store', headers: {...authHeaders(sid)}})
     if (!r.ok) throw new ApiError('bill_image_failed', '原图读取失败，请重新登录或重新打开批次。', r.status)
     return r.blob()
   },

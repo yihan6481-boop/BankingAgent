@@ -1,7 +1,7 @@
 """操作审计日志查询服务。"""
 
+from storage.errors import StorageError
 import json
-import sqlite3
 
 from database import get_connection
 from utils import make_result
@@ -34,7 +34,7 @@ def get_operation_logs(limit=20, operation_type=None):
                 """
                 SELECT * FROM operation_logs
                 ORDER BY log_id DESC
-                LIMIT ?
+                LIMIT %s
                 """,
                 (limit,),
             ).fetchall()
@@ -42,9 +42,9 @@ def get_operation_logs(limit=20, operation_type=None):
             rows = connection.execute(
                 """
                 SELECT * FROM operation_logs
-                WHERE operation_type = ?
+                WHERE operation_type = %s
                 ORDER BY log_id DESC
-                LIMIT ?
+                LIMIT %s
                 """,
                 (operation_type, limit),
             ).fetchall()
@@ -65,7 +65,7 @@ def get_operation_logs(limit=20, operation_type=None):
                 }
             )
         return make_result(True, f"共查询到 {len(logs)} 条操作记录", logs)
-    except sqlite3.Error:
+    except StorageError:
         return make_result(False, "操作记录查询失败，请稍后重试")
     finally:
         if connection is not None:

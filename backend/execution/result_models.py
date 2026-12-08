@@ -1,6 +1,8 @@
 """Canonical typed receipt data, shared with HTTP contracts."""
+
 from typing import Literal
-from agent.schemas import StrictModel
+from contracts import StrictModel
+
 
 class TransferCompletedData(StrictModel):
     transfer_id: str
@@ -32,4 +34,3 @@ class WealthOrderCompletedData(StrictModel):
     completed_at: str
     idempotent_replay: bool
     notice: str
-

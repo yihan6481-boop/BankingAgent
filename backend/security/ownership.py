@@ -1,7 +1,7 @@
 """Uniform object-ownership checks and scoped business queries.
 
 Every private read and write in V0.7.0 must prove that the acting principal
-owns the object it references.  Instead of repeating ``WHERE owner_id = ?`` in
+owns the object it references.  Instead of repeating ``WHERE owner_id = %s`` in
 a dozen places (and forgetting it in one), all ownership resolution happens
 here.
 
@@ -16,8 +16,8 @@ Security posture:
 """
 
 from __future__ import annotations
+from storage.errors import StorageError
 
-import sqlite3
 from dataclasses import dataclass
 
 from database import get_connection
@@ -47,24 +47,12 @@ class ObjectDefinition:
 # it is the public simulated catalogue.
 OBJECT_DEFINITIONS: dict[str, ObjectDefinition] = {
     "card": ObjectDefinition("cards", "card_id", "owner_id", "银行卡"),
-    "recipient": ObjectDefinition(
-        "recipients", "recipient_id", "owner_id", "收款人"
-    ),
-    "subscription": ObjectDefinition(
-        "subscriptions", "subscription_id", "owner_id", "订阅"
-    ),
-    "wealth_holding": ObjectDefinition(
-        "wealth_holdings", "holding_id", "user_id", "理财持仓"
-    ),
-    "transfer_order": ObjectDefinition(
-        "transfer_orders", "transfer_id", "owner_id", "转账订单"
-    ),
-    "wealth_order": ObjectDefinition(
-        "wealth_orders", "order_id", "user_id", "理财订单"
-    ),
-    "transaction": ObjectDefinition(
-        "transactions", "transaction_id", "owner_id", "交易流水"
-    ),
+    "recipient": ObjectDefinition("recipients", "recipient_id", "owner_id", "收款人"),
+    "subscription": ObjectDefinition("subscriptions", "subscription_id", "owner_id", "订阅"),
+    "wealth_holding": ObjectDefinition("wealth_holdings", "holding_id", "user_id", "理财持仓"),
+    "transfer_order": ObjectDefinition("transfer_orders", "transfer_id", "owner_id", "转账订单"),
+    "wealth_order": ObjectDefinition("wealth_orders", "order_id", "user_id", "理财订单"),
+    "transaction": ObjectDefinition("transactions", "transaction_id", "owner_id", "交易流水"),
 }
 
 PUBLIC_OBJECT_KINDS = {"wealth_product", "other"}
@@ -95,30 +83,24 @@ def load_owned(
             return _load_public(connection, kind, object_id)
         raise OwnershipError("unknown_object_kind", "未知的资源类型，拒绝访问")
     if object_id is None:
-        raise OwnershipError(
-            f"{kind}_not_found", f"{definition.label}不存在"
-        )
+        raise OwnershipError(f"{kind}_not_found", f"{definition.label}不存在")
     row = connection.execute(
-        f"SELECT * FROM {definition.table} WHERE {definition.id_column} = ?",
+        f"SELECT * FROM {definition.table} WHERE {definition.id_column} = %s",
         (object_id,),
     ).fetchone()
     if row is None:
-        raise OwnershipError(
-            f"{kind}_not_found", f"{definition.label}不存在"
-        )
+        raise OwnershipError(f"{kind}_not_found", f"{definition.label}不存在")
     owner = _owner_of(row, definition)
     if owner is None or int(owner) != int(principal.user_id):
         # 不区分“不存在”和“不属于当前用户”，避免跨用户资源枚举。
-        raise OwnershipError(
-            f"{kind}_not_found", f"{definition.label}不存在"
-        )
+        raise OwnershipError(f"{kind}_not_found", f"{definition.label}不存在")
     return row
 
 
 def _load_public(connection, kind, object_id):
     if kind == "wealth_product":
         row = connection.execute(
-            "SELECT * FROM wealth_products WHERE product_id = ?", (object_id,)
+            "SELECT * FROM wealth_products WHERE product_id = %s", (object_id,)
         ).fetchone()
         if row is None:
             raise OwnershipError("wealth_product_not_found", "模拟理财产品不存在")
@@ -163,7 +145,7 @@ def owned_ids(connection, principal: Principal, kind: str) -> list[int]:
         scope = int(principal.user_id)
     rows = connection.execute(
         f"SELECT {definition.id_column} AS id FROM {definition.table} "
-        f"WHERE {definition.owner_column} = ? ORDER BY {definition.id_column}",
+        f"WHERE {definition.owner_column} = %s ORDER BY {definition.id_column}",
         (scope,),
     ).fetchall()
     return [int(row["id"]) for row in rows]
@@ -197,9 +179,9 @@ def resource_refs_for_decision(
 def safe_owner_count(connection, table: str, owner_column: str, owner_id: int):
     try:
         return connection.execute(
-            f"SELECT COUNT(*) FROM {table} WHERE {owner_column} = ?", (owner_id,)
+            f"SELECT COUNT(*) FROM {table} WHERE {owner_column} = %s", (owner_id,)
         ).fetchone()[0]
-    except sqlite3.Error:
+    except StorageError:
         return 0
 
 

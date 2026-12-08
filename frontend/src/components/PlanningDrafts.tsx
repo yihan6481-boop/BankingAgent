@@ -7,7 +7,7 @@ export function PlanningDrafts({ sid, busy, onResume, refreshKey }: { sid: strin
   const [error, setError] = useState('')
   const [working, setWorking] = useState(false)
   const version = useRef(0)
-  const base = `/secure/sessions/${encodeURIComponent(sid)}/planning-drafts`
+  const base = `/me/planning-drafts`
   const load = async () => {
     const revision = ++version.current
     try { const out = await request<{ drafts: Draft[] }>(base, sid); if (revision === version.current) { setDrafts(out.drafts); setError('') } }

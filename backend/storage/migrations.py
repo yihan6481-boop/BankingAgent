@@ -1,4 +1,5 @@
 """Versioned SQL entry point; a whole apply batch and metadata are atomic."""
+
 from dataclasses import dataclass
 import hashlib
 from pathlib import Path
@@ -37,24 +38,35 @@ def load_migrations(directory=MIGRATIONS):
             if match is None:
                 raise StorageError(Code.MIGRATION)
             raw = path.read_bytes()
-            items.append(Migration(int(match[1]), path.name,
-                                   hashlib.sha256(raw).hexdigest(), raw.decode("utf-8")))
+            items.append(
+                Migration(
+                    int(match[1]), path.name, hashlib.sha256(raw).hexdigest(), raw.decode("utf-8")
+                )
+            )
     except (OSError, UnicodeError):
         raise StorageError(Code.MIGRATION) from None
-    if not items or [m.version for m in items] != list(range(1, len(items)+1)):
+    if not items or [m.version for m in items] != list(range(1, len(items) + 1)):
         raise StorageError(Code.MIGRATION)
     return items
 
 
 def _history(connection, items):
     exists = connection.execute("SELECT to_regclass('ops.schema_migrations') AS t").fetchone()["t"]
-    rows = connection.execute(
-        "SELECT version,name,checksum FROM ops.schema_migrations ORDER BY version"
-    ).fetchall() if exists else []
+    rows = (
+        connection.execute(
+            "SELECT version,name,checksum FROM ops.schema_migrations ORDER BY version"
+        ).fetchall()
+        if exists
+        else []
+    )
     if len(rows) > len(items):
         raise StorageError(Code.MIGRATION)
     for row, item in zip(rows, items):
-        if (row["version"], row["name"], row["checksum"]) != (item.version, item.name, item.checksum):
+        if (row["version"], row["name"], row["checksum"]) != (
+            item.version,
+            item.name,
+            item.checksum,
+        ):
             raise StorageError(Code.MIGRATION)
     return len(rows)
 
@@ -77,7 +89,9 @@ def migrate(config, *, apply=False, directory=MIGRATIONS) -> list[MigrationStatu
                 connection.execute("SELECT pg_advisory_xact_lock(%s)", (LOCK_KEY,))
                 count = _history(connection, items)
                 if apply:
-                    connection.execute("CREATE SCHEMA IF NOT EXISTS ops AUTHORIZATION banking_migrator")
+                    connection.execute(
+                        "CREATE SCHEMA IF NOT EXISTS ops AUTHORIZATION banking_migrator"
+                    )
                     connection.execute("REVOKE ALL ON SCHEMA ops FROM PUBLIC")
                     connection.execute("""CREATE TABLE IF NOT EXISTS ops.schema_migrations (
                         version INTEGER PRIMARY KEY CHECK(version>0),
@@ -89,12 +103,16 @@ def migrate(config, *, apply=False, directory=MIGRATIONS) -> list[MigrationStatu
                     for item in items[count:]:
                         # SQL files are reviewed project assets, never model/request SQL.
                         connection.execute(item.sql, prepare=False)
-                        connection.execute("""INSERT INTO ops.schema_migrations
+                        connection.execute(
+                            """INSERT INTO ops.schema_migrations
                             (version,name,checksum) VALUES (%s,%s,%s)""",
-                                           (item.version, item.name, item.checksum))
+                            (item.version, item.name, item.checksum),
+                        )
                     count = len(items)
-                result = [MigrationStatus(m.version,m.name,m.checksum,i<count)
-                          for i,m in enumerate(items)]
+                result = [
+                    MigrationStatus(m.version, m.name, m.checksum, i < count)
+                    for i, m in enumerate(items)
+                ]
                 committing = True
             return result
     except psycopg.Error as error:

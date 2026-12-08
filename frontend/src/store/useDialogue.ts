@@ -30,7 +30,7 @@ export function useDialogue(session:Session|null,enabled:boolean){
   const renderedOwner=useRef(sid),visible=renderedOwner.current===sid
   draftRef.current=draft
   const current=useRef({sid,cid,principal});current.current={sid,cid,principal}
-  const base=sid?`/secure/sessions/${encodeURIComponent(sid)}/dialogues`:''
+  const base=sid?`/me/dialogues`:''
   const busy=localBusy||!!conv?.turns.some(t=>t.status==='running'&&!t.recoverable)
   const owns=(epoch:number,id:string,owner=sid)=>epoch===generation.current&&current.current.sid===owner&&current.current.cid===id
   const savePending=(id:string,value:Pending|null)=>{if(value)sessionStorage.setItem(pendingKey(principal,id),JSON.stringify(value));else sessionStorage.removeItem(pendingKey(principal,id));if(current.current.sid===sid&&current.current.cid===id)setPending(value)}

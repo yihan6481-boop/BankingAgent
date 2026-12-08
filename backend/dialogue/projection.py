@@ -1,11 +1,13 @@
 """Model projection is an allowlist. Confirmation material belongs only to UI."""
+
 import json
 import re
 from security.redaction import redact
 
 # Only these reviewed business fields cross the model boundary. Nested free text
 # never acquires instruction authority. Unknown future internal keys fail closed.
-KEYS=set('''protocol status code data effects next_actions retry allowed prerequisite
+KEYS = set(
+    """protocol status code data effects next_actions retry allowed prerequisite
 reference revision kind fields missing_fields field_errors field conflicts_with candidates
 resolved_recipient ready validation_scope draft prepared task task_created preparation_outcome
 verification_reference source produced_at request result query_reference query_revision
@@ -54,51 +56,110 @@ selector_kind selected_candidate_id matches compared unknown_fields reconciliati
 recovery historical_evidence stale_evidence_ignored task_status released required
 resolution selector limitations preview preview_id permission_level required_authentication
 payment_target
-'''.split())
+""".split()
+)
 
 
 def project(value):
-    if isinstance(value,dict) and value.get('kind')=='server_calendar':
+    if isinstance(value, dict) and value.get("kind") == "server_calendar":
         from .calendar_view import CalendarView
-        try:return CalendarView.model_validate(value).model_dump()
-        except ValueError:return dict(kind='invalid_calendar',status='unavailable')
-    if isinstance(value,dict) and value.get('kind')=='dialogue_source':
-        from .source_view import project as source_projection
-        try:return source_projection(value)
-        except ValueError:return dict(kind='dialogue_source',entries=[],scope='untrusted original user statement; not bank evidence or authorization')
-    if isinstance(value,dict) and value.get('kind')=='advisory_risk':
-        from assistance.risk import SemanticView,LABELS
+
         try:
-            checked=SemanticView.model_validate(value).model_dump()
-            if any(x['label']!=LABELS[x['kind']] for x in checked['clues']):raise ValueError()
+            return CalendarView.model_validate(value).model_dump()
+        except ValueError:
+            return dict(kind="invalid_calendar", status="unavailable")
+    if isinstance(value, dict) and value.get("kind") == "dialogue_source":
+        from .source_view import project as source_projection
+
+        try:
+            return source_projection(value)
+        except ValueError:
+            return dict(
+                kind="dialogue_source",
+                entries=[],
+                scope="untrusted original user statement; not bank evidence or authorization",
+            )
+    if isinstance(value, dict) and value.get("kind") == "advisory_risk":
+        from assistance.risk import SemanticView, LABELS
+
+        try:
+            checked = SemanticView.model_validate(value).model_dump()
+            if any(x["label"] != LABELS[x["kind"]] for x in checked["clues"]):
+                raise ValueError()
             return redact(checked)
-        except ValueError:return {'kind':'advisory_risk','state':'unavailable','clues':[]}
+        except ValueError:
+            return {"kind": "advisory_risk", "state": "unavailable", "clues": []}
     # Narrow typed service state, not a global exception for arbitrary keys.
-    if isinstance(value,dict) and value.get('kind')=='human_service':
+    if isinstance(value, dict) and value.get("kind") == "human_service":
         from security.support import SupportView
-        try:return SupportView.model_validate(value).model_dump()
-        except Exception:return {'kind':'human_service','state':'idle','human_connected':False,'automation_paused':False,'case_id':None}
-    if isinstance(value,dict) and value.get('memory_contract')=='r4-memory-1':
+
+        try:
+            return SupportView.model_validate(value).model_dump()
+        except Exception:
+            return {
+                "kind": "human_service",
+                "state": "idle",
+                "human_connected": False,
+                "automation_paused": False,
+                "case_id": None,
+            }
+    if isinstance(value, dict) and value.get("memory_contract") == "r4-memory-1":
         from recall_bridge.projection import project as memory_projection
+
         return memory_projection(value)
-    if isinstance(value,dict):
+    if isinstance(value, dict):
         # Dynamic category labels are data only after the exact schema passes.
-        if set(value)=={'month','card_id','total_spending','categories'} and isinstance(value['categories'],dict):
+        if set(value) == {"month", "card_id", "total_spending", "categories"} and isinstance(
+            value["categories"], dict
+        ):
             from read_models import Categories
-            checked=Categories.model_validate(value)
-            value=dict(value,categories=[dict(name=k,**v.model_dump()) for k,v in checked.categories.items()])
+
+            checked = Categories.model_validate(value)
+            value = dict(
+                value,
+                categories=[dict(name=k, **v.model_dump()) for k, v in checked.categories.items()],
+            )
         # A linked draft is a provenance record, not the current task arguments.
         # Keep the task link and revision, and force live task reads for values.
-        if value.get('kind')=='transfer' and value.get('status')=='linked' and isinstance(value.get('fields'),dict) and value['fields'].get('task_id'):
-            value=dict(value,fields={'task_id':value['fields']['task_id']},historical=True,
-                       scope='关联记录；当前业务字段以实时任务为准',resolved_recipient=None,candidates=[],missing_fields=[],field_errors=[])
-        if isinstance(value.get('draft'),dict) and value['draft'].get('status')=='linked':
-            value=dict(value,resolved_recipient=None,candidates=[],missing_fields=[],field_errors=[],
-                       validation_scope='已关联任务；读取原task_id获取当前业务字段')
+        if (
+            value.get("kind") == "transfer"
+            and value.get("status") == "linked"
+            and isinstance(value.get("fields"), dict)
+            and value["fields"].get("task_id")
+        ):
+            value = dict(
+                value,
+                fields={"task_id": value["fields"]["task_id"]},
+                historical=True,
+                scope="关联记录；当前业务字段以实时任务为准",
+                resolved_recipient=None,
+                candidates=[],
+                missing_fields=[],
+                field_errors=[],
+            )
+        if isinstance(value.get("draft"), dict) and value["draft"].get("status") == "linked":
+            value = dict(
+                value,
+                resolved_recipient=None,
+                candidates=[],
+                missing_fields=[],
+                field_errors=[],
+                validation_scope="已关联任务；读取原task_id获取当前业务字段",
+            )
         from .identifier_projection import restore_metadata
-        return restore_metadata(value,{k:project(v) for k,v in value.items() if k in KEYS and (k!='authorization' or v=='not_granted')})
-    if isinstance(value,(list,tuple)): return [project(v) for v in value]
-    if isinstance(value,str): return safe_text(value)
+
+        return restore_metadata(
+            value,
+            {
+                k: project(v)
+                for k, v in value.items()
+                if k in KEYS and (k != "authorization" or v == "not_granted")
+            },
+        )
+    if isinstance(value, (list, tuple)):
+        return [project(v) for v in value]
+    if isinstance(value, str):
+        return safe_text(value)
     return value
 
 
@@ -106,23 +167,42 @@ def safe_text(value):
     return redact(value)
 
 
-def model_arguments(name,value):
+def model_arguments(name, value):
     """Narrow UUID slot exception; authorization still happens in the service.
 
     A same-named key in a remark, unknown tool or invalid argument shape never
     gets this exception. All other strings keep the shared sensitive scan.
     """
-    cleaned=redact(value)
-    if not isinstance(value,dict):return cleaned
-    names={'task_read','task_verify','task_modify','task_pause','task_cancel','task_resume',
-           'task_schedule','task_takeover','task_return','task_note','task_rollback','context_focus','memory_save_business'}
+    cleaned = redact(value)
+    if not isinstance(value, dict):
+        return cleaned
+    names = {
+        "task_read",
+        "task_verify",
+        "task_modify",
+        "task_pause",
+        "task_cancel",
+        "task_resume",
+        "task_schedule",
+        "task_takeover",
+        "task_return",
+        "task_note",
+        "task_rollback",
+        "context_focus",
+        "memory_save_business",
+    }
     from .identifier_projection import uuid4_text
-    if name not in names or not uuid4_text(value.get('reference')):return cleaned
+
+    if name not in names or not uuid4_text(value.get("reference")):
+        return cleaned
     from .tools import DESCRIPTIONS
     from recall_bridge.dialogue import DESCRIPTIONS as memory
-    try:(DESCRIPTIONS|memory)[name][0].model_validate(value)
-    except ValueError:return cleaned
-    return dict(cleaned,reference=value['reference'])
+
+    try:
+        (DESCRIPTIONS | memory)[name][0].model_validate(value)
+    except ValueError:
+        return cleaned
+    return dict(cleaned, reference=value["reference"])
 
 
 def user_text(value):
@@ -131,37 +211,63 @@ def user_text(value):
     return safe_text(value)
 
 
-def bounded_result(value,max_bytes=18000):
-    result=project(value)
-    if len(json.dumps(result,ensure_ascii=False).encode())<=max_bytes:return result
+def bounded_result(value, max_bytes=18000):
+    result = project(value)
+    if len(json.dumps(result, ensure_ascii=False).encode()) <= max_bytes:
+        return result
     # Large immutable query results have a retrievable reference. Never shrink
     # query scope/aggregates or silently return a partial detail set as complete.
-    if isinstance(value.get('data'),dict) and value['data'].get('kind')=='result':
-        d=result['data']; f=d['fields']; r=f.get('result',{})
-        for entry in r.get('results',[]):
-            entry.get('current',{})['details']=[]
-            entry.get('current',{})['groups']=[]
-        result['data']['truncated']=True
-        result['data']['message']='大结果仅提供汇总；通过 result_read 按引用分页读取，明细未完整呈现。'
-        if len(json.dumps(result,ensure_ascii=False).encode())<=max_bytes:return result
-    return dict(status='business_condition',code='result_exceeds_context',data={
-        'reference':value.get('data',{}).get('reference') if isinstance(value.get('data'),dict) else None,
-        'message':'结果超出模型输入预算；请缩小明细分页，业务调用结果已保存。'},effects=value.get('effects',[]))
+    if isinstance(value.get("data"), dict) and value["data"].get("kind") == "result":
+        d = result["data"]
+        f = d["fields"]
+        r = f.get("result", {})
+        for entry in r.get("results", []):
+            entry.get("current", {})["details"] = []
+            entry.get("current", {})["groups"] = []
+        result["data"]["truncated"] = True
+        result["data"]["message"] = (
+            "大结果仅提供汇总；通过 result_read 按引用分页读取，明细未完整呈现。"
+        )
+        if len(json.dumps(result, ensure_ascii=False).encode()) <= max_bytes:
+            return result
+    return dict(
+        status="business_condition",
+        code="result_exceeds_context",
+        data={
+            "reference": value.get("data", {}).get("reference")
+            if isinstance(value.get("data"), dict)
+            else None,
+            "message": "结果超出模型输入预算；请缩小明细分页，业务调用结果已保存。",
+        },
+        effects=value.get("effects", []),
+    )
 
 
-def compact_current(exchanges,turn_id):
+def compact_current(exchanges, turn_id):
     """Request-only pointers for oversized tool bodies; full PG/UI evidence stays.
 
     Assistant envelopes and call pairing never change, including opaque thinking
     digests. The fact contract still comes from the full original stored result.
     """
     from copy import deepcopy
-    compacted=deepcopy(exchanges);count=0
+
+    compacted = deepcopy(exchanges)
+    count = 0
     for message in compacted:
-        if message.get('role')!='tool' or len(message.get('content','').encode())<=2200:continue
-        result=json.loads(message['content'])
-        pointer={k:result[k] for k in ['protocol','status','code','effects','retry','next_actions'] if k in result}
-        pointer['data']=dict(turn_id=turn_id,call_id=message['tool_call_id'],historical=True,
-            scope='tool body omitted from model context only; full result retained in original call; use verified facts and owned original-reference reads')
-        message['content']=json.dumps(pointer,ensure_ascii=False);count+=1
-    return compacted,count
+        if message.get("role") != "tool" or len(message.get("content", "").encode()) <= 2200:
+            continue
+        result = json.loads(message["content"])
+        pointer = {
+            k: result[k]
+            for k in ["protocol", "status", "code", "effects", "retry", "next_actions"]
+            if k in result
+        }
+        pointer["data"] = dict(
+            turn_id=turn_id,
+            call_id=message["tool_call_id"],
+            historical=True,
+            scope="tool body omitted from model context only; full result retained in original call; use verified facts and owned original-reference reads",
+        )
+        message["content"] = json.dumps(pointer, ensure_ascii=False)
+        count += 1
+    return compacted, count

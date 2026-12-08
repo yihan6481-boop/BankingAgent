@@ -4,9 +4,11 @@ No transcript, NL requirements, selected chat objects or query history. Fields
 are execution bindings, previews, challenges and workflow/clarification state.
 R4 can retire clarification state once all six structured capabilities adapt.
 """
+
 from dataclasses import dataclass, field
 from datetime import datetime
-from agent.schemas import ConstraintDraft, PendingAction, TaskState
+from contracts.workflow import ConstraintDraft, PendingAction, TaskState
+
 
 @dataclass
 class ExecutionContext:
@@ -57,13 +59,15 @@ class ExecutionContext:
         for offset in range(1_000_000):
             phrase = f"{prefix} {(start + offset) % 1_000_000:06d}"
             if phrase not in self.issued_confirmation_phrases:
-                if self.protocol == 'v2' and self.principal_id:
+                if self.protocol == "v2" and self.principal_id:
                     import hashlib
                     from lifecycle.store import db
+
                     with db() as connection:
                         inserted = connection.execute(
-                            'INSERT OR IGNORE INTO lifecycle_confirmation_hashes VALUES(?,?)',
-                            (self.principal_id, hashlib.sha256(phrase.encode()).hexdigest()))
+                            "INSERT INTO lifecycle_confirmation_hashes(principal_id,phrase_hash) VALUES(%s,%s) ON CONFLICT DO NOTHING",
+                            (self.principal_id, hashlib.sha256(phrase.encode()).hexdigest()),
+                        )
                         if inserted.rowcount != 1:
                             continue
                 self.issued_confirmation_phrases.add(phrase)
@@ -86,13 +90,17 @@ class ExecutionContext:
 
 from contextlib import contextmanager
 from dataclasses import fields
+
+
 @contextmanager
 def execution_adapter(source):
     if type(source) is ExecutionContext:
         yield source
         return
-    names=[f.name for f in fields(ExecutionContext)]
-    target=ExecutionContext(**{n:getattr(source,n) for n in names})
-    try: yield target
+    names = [f.name for f in fields(ExecutionContext)]
+    target = ExecutionContext(**{n: getattr(source, n) for n in names})
+    try:
+        yield target
     finally:
-        for name in names: setattr(source,name,getattr(target,name))
+        for name in names:
+            setattr(source, name, getattr(target, name))

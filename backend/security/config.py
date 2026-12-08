@@ -129,31 +129,21 @@ def load_security_config() -> SecurityConfig:
     origins = os.environ.get("BA07_CORS_ALLOW_ORIGINS", "").strip()
     mock_inbox_token = os.environ.get("BA07_MOCK_OTP_INBOX_TOKEN", "").strip()
     config = SecurityConfig(
-        authentication_mode=os.environ.get("BA091_AUTH_MODE", "demo").strip(),
-        daily_transfer_confirm_cents=_env_int(
-            "BA07_DAILY_TRANSFER_CONFIRM_CENTS", 100_000
-        ),
-        daily_limit_escalation_cents=_env_int(
-            "BA07_DAILY_LIMIT_ESCALATION_CENTS", 5_000_000
-        ),
+        authentication_mode=os.environ.get(
+            "BA091_AUTH_MODE", "secure" if os.getenv("BA_ENV") == "dev" else "demo"
+        ).strip(),
+        daily_transfer_confirm_cents=_env_int("BA07_DAILY_TRANSFER_CONFIRM_CENTS", 100_000),
+        daily_limit_escalation_cents=_env_int("BA07_DAILY_LIMIT_ESCALATION_CENTS", 5_000_000),
         subscription_query_requires_confirmation=_env_bool(
             "BA07_SUBSCRIPTION_QUERY_REQUIRES_CONFIRMATION", True
         ),
         otp_max_attempts=_env_int("BA07_OTP_MAX_ATTEMPTS", 3),
-        strong_auth_failure_window_seconds=_env_int(
-            "BA07_STRONG_AUTH_FAILURE_WINDOW_SECONDS", 600
-        ),
-        strong_auth_failure_threshold=_env_int(
-            "BA07_STRONG_AUTH_FAILURE_THRESHOLD", 5
-        ),
-        strong_auth_lockout_seconds=_env_int(
-            "BA07_STRONG_AUTH_LOCKOUT_SECONDS", 600
-        ),
+        strong_auth_failure_window_seconds=_env_int("BA07_STRONG_AUTH_FAILURE_WINDOW_SECONDS", 600),
+        strong_auth_failure_threshold=_env_int("BA07_STRONG_AUTH_FAILURE_THRESHOLD", 5),
+        strong_auth_lockout_seconds=_env_int("BA07_STRONG_AUTH_LOCKOUT_SECONDS", 600),
         suspicious_window_seconds=_env_int("BA07_SUSPICIOUS_WINDOW_SECONDS", 600),
         suspicious_threshold=_env_int("BA07_SUSPICIOUS_THRESHOLD", 5),
-        suspicious_lockout_seconds=_env_int(
-            "BA07_SUSPICIOUS_LOCKOUT_SECONDS", 600
-        ),
+        suspicious_lockout_seconds=_env_int("BA07_SUSPICIOUS_LOCKOUT_SECONDS", 600),
         breaker_failure_threshold=_env_int("BA07_BREAKER_FAILURE_THRESHOLD", 3),
         breaker_window_seconds=_env_int("BA07_BREAKER_WINDOW_SECONDS", 300),
         breaker_open_seconds=_env_int("BA07_BREAKER_OPEN_SECONDS", 120),

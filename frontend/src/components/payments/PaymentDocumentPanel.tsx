@@ -464,7 +464,7 @@ export function PaymentDocumentPanel({ sid, userId, busy, resolution, onOpenTask
           <p className="text-xs text-slate-500">清除只影响本标签页的请求键记录，不会取消服务端准备/任务；如服务端仍有记录，以任务区为准。不会保存密码、TOTP 或确认令牌。</p>
         </div>}
       </section>}
-      {doc.kind==='invoice'&&<section className="security-card"><h3>发票记账核对</h3><p>发票不证明付款成功。导入后默认“待支付 / 未核实”，不会扣款，也不会自动计入已支付支出。</p><button className="primary full-width" disabled={busy||working||dirty||!doc.user_confirmed_own_bill} onClick={async()=>{setWorking(true);try{const v=await request<{document:{document_id:string}}>(`/secure/sessions/${sid}/mobile/invoices/${doc.document_id}/bookkeeping`,sid,'POST',{revision:doc.revision,digest:doc.digest});onInvoice?.(v.document.document_id)}catch(e){fail(e,'发票记账核对未完成')}finally{setWorking(false)}}}>进入记账核对</button></section>}
+      {doc.kind==='invoice'&&<section className="security-card"><h3>发票记账核对</h3><p>发票不证明付款成功。导入后默认“待支付 / 未核实”，不会扣款，也不会自动计入已支付支出。</p><button className="primary full-width" disabled={busy||working||dirty||!doc.user_confirmed_own_bill} onClick={async()=>{setWorking(true);try{const v=await request<{document:{document_id:string}}>(`/me/mobile/invoices/${doc.document_id}/bookkeeping`,sid,'POST',{revision:doc.revision,digest:doc.digest});onInvoice?.(v.document.document_id)}catch(e){fail(e,'发票记账核对未完成')}finally{setWorking(false)}}}>进入记账核对</button></section>}
       <section className="payment-prepare" aria-label="准备付款">
         <h4>准备付款（复用现有转账草稿与任务）</h4>
         {recipientPanel}

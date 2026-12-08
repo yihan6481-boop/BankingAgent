@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, ApiError } from '../api'
-import {request} from '../api/client'
+import {hasSessionCredential, request} from '../api/client'
 import type { Binding, DisplayResult, Json, Login, Plan, TaskAction, TaskView, UiState } from '../integrationTypes'
 import { bindingOf, sameBinding, timeline } from '../integrationTypes'
 import type { ActionError } from '../components/secureErrors'
@@ -28,7 +28,7 @@ const uid = () => crypto.randomUUID()
 function restore(): Session[] {
   try {
     const value = JSON.parse(sessionStorage.getItem(KEY) || '[]') as Session[]
-    return Array.isArray(value) ? value.filter(s => typeof s.id === 'string' && s.id.startsWith('s2_') &&
+    return Array.isArray(value) ? value.filter(s => typeof s.id === 'string' && hasSessionCredential(s.id) &&
       s.principal && typeof s.principal.user_id === 'number' && Date.parse(s.expiresAt) > Date.now())
       .slice(0, 8).map(s => ({ ...s, messages: [], state: null, valid: true })) : []
   } catch { return [] }
@@ -82,7 +82,7 @@ export function useChat(bootstrapDialogue=false) {
     refreshVersions.current[sid] = version
     // New-engine refresh can restore only an empty, server-verified execution
     // binding after worker loss. No preview or authorization is resurrected.
-    if(bootstrapDialogue)await request(`/secure/sessions/${encodeURIComponent(sid)}/dialogues`,sid)
+    if(bootstrapDialogue)await request(`/me/dialogues`,sid)
     const [state, list] = await Promise.all([api.state(sid), api.tasks(sid)])
     // Standalone queries can clear ui-state.task; retain only the same session's
     // selected task, refreshed from the authenticated task endpoint, not queries.

@@ -40,8 +40,15 @@ class AuditFailure(Exception):
 
 
 _DETAIL_KEY_ALLOWLIST = {
-    "preview_id", "operation_id", "execution_digest", "generation", "revision",
-    "target_step", "affected_steps", "authorization_invalidated", "task_status",
+    "preview_id",
+    "operation_id",
+    "execution_digest",
+    "generation",
+    "revision",
+    "target_step",
+    "affected_steps",
+    "authorization_invalidated",
+    "task_status",
     "amount_cents",
     "from_card_id",
     "card_id",
@@ -144,8 +151,8 @@ class AuditRecorder:
                 permission_level, decision_id, challenge_id, authorization_id,
                 authentication_method, reason_codes_json, error_code,
                 detail_json, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                      ?, ?)
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                      %s, %s)
             """,
             (
                 record.record_id,
@@ -196,17 +203,18 @@ class AuditRecorder:
         # Correlate all kernel stages to the current durable task. Callers that
         # already supply explicit scope keep it. No model reasoning is stored.
         from lifecycle.service import active_scope
+
         scope = active_scope.get()
         if scope and scope.record:
             task_id = task_id or scope.record.task.task_id
-            binding = getattr(scope.session, 'lifecycle_binding', None)
+            binding = getattr(scope.session, "lifecycle_binding", None)
             task = scope.session.current_task
             if binding and binding.task_id == scope.record.task.task_id:
                 step_id = step_id or binding.step_id
             elif task and task.task_id == scope.record.task.task_id:
                 step_id = step_id or task.current_step_id
-            elif scope.record.mode == 'single':
-                step_id = step_id or 'operation'
+            elif scope.record.mode == "single":
+                step_id = step_id or "operation"
         return AuditRecord(
             record_id=f"ar_{secrets.token_hex(10)}",
             request_id=chain.request_id,
@@ -249,9 +257,7 @@ class AuditRecorder:
             try:
                 self._insert(connection, record)
             except Exception as error:  # pragma: no cover - defensive
-                raise AuditFailure(
-                    "audit_write_failed", "审计写入失败，拒绝敏感执行"
-                ) from error
+                raise AuditFailure("audit_write_failed", "审计写入失败，拒绝敏感执行") from error
             return record
         try:
             with write_transaction() as own:
@@ -259,9 +265,7 @@ class AuditRecorder:
         except AuditFailure:
             raise
         except Exception as error:  # pragma: no cover - defensive
-            raise AuditFailure(
-                "audit_write_failed", "审计写入失败，拒绝敏感执行"
-            ) from error
+            raise AuditFailure("audit_write_failed", "审计写入失败，拒绝敏感执行") from error
         return record
 
 
@@ -314,8 +318,15 @@ class WriteAuditContext:
     """Lightweight view of the caller's audit context for the services."""
 
     __slots__ = (
-        "action", "task_id", "step_id", "policy_version", "permission_level",
-        "decision_id", "challenge_id", "strong_auth_method", "reason_codes",
+        "action",
+        "task_id",
+        "step_id",
+        "policy_version",
+        "permission_level",
+        "decision_id",
+        "challenge_id",
+        "strong_auth_method",
+        "reason_codes",
     )
 
     def __init__(

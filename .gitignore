@@ -32,3 +32,8 @@ tools/local_python_path.txt
 # Current prebuilt UI is required by Docker and the integrated launcher.
 !frontend/dist/
 !frontend/dist/**
+
+.ruff_cache/
+htmlcov/
+.coverage
+*.egg-info/

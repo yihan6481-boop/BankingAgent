@@ -1,4 +1,5 @@
 """Synchronous bounded pool and explicit transaction ownership."""
+
 from contextlib import contextmanager
 from dataclasses import dataclass
 from uuid import UUID
@@ -27,11 +28,14 @@ class SafeConnection(psycopg.Connection):
 def connect(config: PostgresConfig):
     """Migration/tool connection. Caller must close it, including on failure."""
     try:
-        return SafeConnection.connect(config.dsn, autocommit=True,
-                                      row_factory=dict_row,
-                                      connect_timeout=config.connect_timeout,
-                                      options=f"-c statement_timeout={config.statement_timeout_ms} "
-                                              f"-c lock_timeout={config.lock_timeout_ms}")
+        return SafeConnection.connect(
+            config.dsn,
+            autocommit=True,
+            row_factory=dict_row,
+            connect_timeout=config.connect_timeout,
+            options=f"-c statement_timeout={config.statement_timeout_ms} "
+            f"-c lock_timeout={config.lock_timeout_ms}",
+        )
     except psycopg.Error:
         raise StorageError(Code.UNAVAILABLE) from None
 
@@ -43,6 +47,7 @@ class TrustedTestContext:
     Not an authentication mechanism. PG-02 must replace this with an adapter
     from the server's verified principal. No public endpoint consumes this type.
     """
+
     owner_id: UUID
 
     def __post_init__(self):
@@ -57,6 +62,7 @@ class UnitOfWork:
     @property
     def core(self):
         from .repositories import CoreRepository
+
         return CoreRepository(self.connection)
 
 
@@ -71,8 +77,11 @@ def assert_runtime_role(connection):
           WHERE n.nspname IN ('core','ops','pg02')
             AND pg_catalog.pg_has_role(current_user,c.relowner,'USAGE')) AS owns
     """).fetchone()["owns"]
-    if (row["name"] != "banking_runtime" or owner
-            or any(row[k] for k in ("rolsuper", "rolbypassrls", "rolcreaterole", "rolcreatedb"))):
+    if (
+        row["name"] != "banking_runtime"
+        or owner
+        or any(row[k] for k in ("rolsuper", "rolbypassrls", "rolcreaterole", "rolcreatedb"))
+    ):
         raise StorageError(Code.PERMISSION)
 
 
@@ -91,15 +100,24 @@ class PostgresStore:
                 raise psycopg.OperationalError("storage_runtime_role_rejected") from None
 
         self._pool = ConnectionPool(
-            config.dsn, connection_class=SafeConnection, configure=configure,
-            kwargs={"autocommit": True, "row_factory": dict_row,
-                    "connect_timeout": config.connect_timeout,
-                    "options": f"-c statement_timeout={config.statement_timeout_ms} "
-                               f"-c lock_timeout={config.lock_timeout_ms} "
-                               "-c idle_in_transaction_session_timeout=10000"},
-            min_size=config.min_size, max_size=config.max_size,
-            timeout=config.acquire_timeout, max_waiting=32,
-            reconnect_timeout=config.acquire_timeout, name="pg01-runtime", open=False,
+            config.dsn,
+            connection_class=SafeConnection,
+            configure=configure,
+            kwargs={
+                "autocommit": True,
+                "row_factory": dict_row,
+                "connect_timeout": config.connect_timeout,
+                "options": f"-c statement_timeout={config.statement_timeout_ms} "
+                f"-c lock_timeout={config.lock_timeout_ms} "
+                "-c idle_in_transaction_session_timeout=10000",
+            },
+            min_size=config.min_size,
+            max_size=config.max_size,
+            timeout=config.acquire_timeout,
+            max_waiting=32,
+            reconnect_timeout=config.acquire_timeout,
+            name="pg01-runtime",
+            open=False,
         )
 
     def open(self):
@@ -129,9 +147,12 @@ class PostgresStore:
                 with connection.transaction():
                     phase = "body"
                     if readonly_snapshot:
-                        connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-                    connection.execute("SELECT set_config('banking.owner_id', %s, true)",
-                                       (str(context.owner_id),))
+                        connection.execute(
+                            "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
+                        )
+                    connection.execute(
+                        "SELECT set_config('banking.owner_id', %s, true)", (str(context.owner_id),)
+                    )
                     yield UnitOfWork(connection)
                     # PostgreSQL can otherwise silently ROLLBACK a failed
                     # transaction when a caller catches an inner SQL exception.

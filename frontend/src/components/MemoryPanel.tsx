@@ -11,7 +11,7 @@ const origins:Record<string,string>={user:'用户陈述',verified_tool:'业务�
 const pending=(o:Operation)=>['queued','running','reconciling'].includes(o.operation_state)
 
 export function MemoryPanel({sid}:{sid:string}){
-  const base=`/secure/sessions/${encodeURIComponent(sid)}/recall`
+  const base=`/me/recall`
   const [settings,setSettings]=useState<Settings|null>(null)
   const [items,setItems]=useState<Memory[]>([]),[ops,setOps]=useState<Operation[]>([])
   const [offset,setOffset]=useState(0),[limit,setLimit]=useState(20),[total,setTotal]=useState(0)

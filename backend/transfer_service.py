@@ -9,13 +9,13 @@
   限额仍独立检查；
 * 预览阶段只生成待办，不写入任何业务表，也不占用累计额；
 * 执行阶段必须携带可信 ``security_context``：授权消费、累计额重算、余额校验、
-  资金写入、业务单号与脱敏审计在同一 ``BEGIN IMMEDIATE`` 事务内提交；
+  资金写入、业务单号与脱敏审计在同一 ``owner lock`` 事务内提交；
 * 旧 ``confirmed`` 布尔值不再被接受为授权证据。
 """
 
+from storage.errors import StorageError, Code
 import json
 import re
-import sqlite3
 import uuid
 from datetime import date, datetime, time, timezone
 from decimal import Decimal, InvalidOperation, Overflow as DecimalOverflow
@@ -45,9 +45,7 @@ MAX_AMOUNT_SIGNIFICANT_DIGITS = 18
 MAX_AMOUNT_EXPONENT = 7
 MAX_SAFE_AMOUNT_YUAN = Decimal("10000000")
 IDEMPOTENCY_KEY_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{7,127}\Z")
-TRANSFER_ID_PATTERN = re.compile(
-    r"(?:tr|transfer)_[A-Za-z0-9][A-Za-z0-9._:-]{0,118}\Z"
-)
+TRANSFER_ID_PATTERN = re.compile(r"(?:tr|transfer)_[A-Za-z0-9][A-Za-z0-9._:-]{0,118}\Z")
 
 
 def _mask_account_number(account_number):
@@ -123,9 +121,11 @@ def _normalize_now(now_provider):
     UTC day).
     """
     from storage.config import pg02_enabled as enabled
+
     if enabled() and now_provider is None:
         from security.service import get_security_services
-        now_provider=get_security_services().now_provider
+
+        now_provider = get_security_services().now_provider
     try:
         value = now_provider() if now_provider is not None else datetime.now(timezone.utc)
     except Exception:
@@ -147,9 +147,11 @@ def _normalize_now(now_provider):
 
 def _now_datetime(now_provider):
     from storage.config import pg02_enabled as enabled
+
     if enabled() and now_provider is None:
         from security.service import get_security_services
-        now_provider=get_security_services().now_provider
+
+        now_provider = get_security_services().now_provider
     try:
         value = now_provider() if now_provider is not None else datetime.now(timezone.utc)
     except Exception:
@@ -179,9 +181,9 @@ def _user_daily_transfer_total(connection, owner_id, day):
         SELECT COALESCE(SUM(t.amount_cents), 0) AS total
         FROM transfer_orders AS t
         JOIN cards AS c ON c.card_id = t.from_card_id
-        WHERE c.owner_id = ?
+        WHERE c.owner_id = %s
           AND t.status = 'completed'
-          AND COALESCE(t.business_date, substr(t.completed_at, 1, 10)) = ?
+          AND COALESCE(t.business_date, substr(t.completed_at, 1, 10)) = %s
         """,
         (owner_id, day),
     ).fetchone()
@@ -193,9 +195,9 @@ def _card_daily_transfer_total(connection, from_card_id, day):
         """
         SELECT COALESCE(SUM(amount_cents), 0) AS total
         FROM transfer_orders
-        WHERE from_card_id = ?
+        WHERE from_card_id = %s
           AND status = 'completed'
-          AND COALESCE(business_date, substr(completed_at, 1, 10)) = ?
+          AND COALESCE(business_date, substr(completed_at, 1, 10)) = %s
         """,
         (from_card_id, day),
     ).fetchone()
@@ -213,12 +215,13 @@ def _transfer_state_error(card, recipient, amount_cents, card_daily_total_cents)
     if recipient["status"] != "active":
         return "recipient_disabled", "当前收款人已停用，不能转账"
     from security.payment_auth import simulated_external
-    if recipient["trusted"] != 1 and not simulated_external(recipient['recipient_id']):
+
+    if recipient["trusted"] != 1 and not simulated_external(recipient["recipient_id"]):
         return "recipient_untrusted", "当前收款人未被标记为可信，不能转账"
     if card["balance_cents"] < amount_cents:
         return "insufficient_balance", "银行卡余额不足，不能转账"
-    if 'per_tx_limit_cents' in card.keys() and amount_cents > card['per_tx_limit_cents']:
-        return 'per_transaction_limit_exceeded', '本次转账超过银行卡单笔限额'
+    if "per_tx_limit_cents" in card.keys() and amount_cents > card["per_tx_limit_cents"]:
+        return "per_transaction_limit_exceeded", "本次转账超过银行卡单笔限额"
     # 银行卡原有每日限额独立检查：无论权限等级如何都必须满足。
     if card_daily_total_cents + amount_cents > card["daily_limit_cents"]:
         return (
@@ -236,9 +239,7 @@ def _preview_data(card, recipient, amount_cents, remark, risk_level, idempotency
         "recipient_id": recipient["recipient_id"],
         "recipient_name": recipient["name"],
         "recipient_bank_name": recipient["bank_name"],
-        "recipient_masked_account": _mask_account_number(
-            recipient["account_number"]
-        ),
+        "recipient_masked_account": _mask_account_number(recipient["account_number"]),
         "amount": cents_to_yuan(amount_cents),
         "amount_cents": amount_cents,
         "remark": remark,
@@ -262,9 +263,7 @@ def _completed_transfer_data(row, idempotent_replay):
         "from_masked_card_number": mask_card_number(row["card_number"]),
         "recipient_id": row["recipient_id"],
         "recipient_name": row["recipient_name"],
-        "recipient_masked_account": _mask_account_number(
-            row["account_number"]
-        ),
+        "recipient_masked_account": _mask_account_number(row["account_number"]),
         "amount": cents_to_yuan(row["amount_cents"]),
         "remark": row["remark"],
         "risk_level": row["risk_level"],
@@ -284,7 +283,7 @@ def _get_completed_transfer(connection, idempotency_key):
         FROM transfer_orders
         JOIN cards ON cards.card_id = transfer_orders.from_card_id
         JOIN recipients ON recipients.recipient_id = transfer_orders.recipient_id
-        WHERE transfer_orders.idempotency_key = ?
+        WHERE transfer_orders.idempotency_key = %s
         """,
         (idempotency_key,),
     ).fetchone()
@@ -298,14 +297,14 @@ def get_transfer_recipients(principal: Principal | None = None):
         rows = connection.execute(
             """
             SELECT * FROM recipients
-            WHERE status = 'active' AND owner_id = ?
+            WHERE status = 'active' AND owner_id = %s
             ORDER BY recipient_id
             """,
             (owner_scope(principal),),
         ).fetchall()
         recipients = [_safe_recipient(row) for row in rows]
         return make_result(True, f"共查询到 {len(recipients)} 位有效收款人", recipients)
-    except sqlite3.Error:
+    except StorageError:
         return make_result(False, "收款人查询失败，请稍后重试")
     finally:
         if connection is not None:
@@ -330,21 +329,15 @@ def prepare_transfer(
     ):
         return _failure("invalid_recipient_name", "收款人姓名必须是非空文本")
     if recipient_id is not None and (
-        isinstance(recipient_id, bool)
-        or not isinstance(recipient_id, int)
-        or recipient_id <= 0
+        isinstance(recipient_id, bool) or not isinstance(recipient_id, int) or recipient_id <= 0
     ):
         return _failure("invalid_recipient_id", "收款人编号必须是正整数")
     if recipient_name is None and recipient_id is None:
-        return _failure(
-            "recipient_required", "收款人姓名和收款人编号至少需要提供一个"
-        )
+        return _failure("recipient_required", "收款人姓名和收款人编号至少需要提供一个")
     normalized_name = recipient_name.strip() if recipient_name is not None else None
     amount_cents = _strict_amount_to_cents(amount)
     if amount_cents is None:
-        return _failure(
-            "invalid_amount", "转账金额必须是大于0且最多两位小数的有限数字"
-        )
+        return _failure("invalid_amount", "转账金额必须是大于0且最多两位小数的有限数字")
     normalized_remark, remark_error = _normalize_remark(remark)
     if remark_error:
         return _failure("invalid_remark", remark_error)
@@ -357,7 +350,7 @@ def prepare_transfer(
     try:
         connection = get_connection()
         card = connection.execute(
-            "SELECT * FROM cards WHERE card_id = ? AND owner_id = ?",
+            "SELECT * FROM cards WHERE card_id = %s AND owner_id = %s",
             (from_card_id, scope),
         ).fetchone()
         if card is None:
@@ -367,7 +360,7 @@ def prepare_transfer(
 
         if recipient_id is not None:
             recipient = connection.execute(
-                "SELECT * FROM recipients WHERE recipient_id = ? AND owner_id = ?",
+                "SELECT * FROM recipients WHERE recipient_id = %s AND owner_id = %s",
                 (recipient_id, scope),
             ).fetchone()
             if recipient is None:
@@ -379,14 +372,11 @@ def prepare_transfer(
                 )
         else:
             recipients = connection.execute(
-                "SELECT * FROM recipients WHERE name = ? AND owner_id = ? "
-                "ORDER BY recipient_id",
+                "SELECT * FROM recipients WHERE name = %s AND owner_id = %s ORDER BY recipient_id",
                 (normalized_name, scope),
             ).fetchall()
             if not recipients:
-                return _failure(
-                    "recipient_not_found", "未找到该姓名的预登记收款人"
-                )
+                return _failure("recipient_not_found", "未找到该姓名的预登记收款人")
             if len(recipients) > 1:
                 return _failure(
                     "recipient_ambiguous",
@@ -409,11 +399,313 @@ def prepare_transfer(
             idempotency_key,
         )
         return make_result(True, "转账尚未执行，请确认后继续", preview)
-    except sqlite3.Error:
+    except StorageError:
         return _failure("transfer_preview_error", "转账预览失败，请稍后重试")
     finally:
         if connection is not None:
             connection.close()
+
+
+def _verify_and_commit_transfer(
+    connection,
+    scope,
+    card,
+    recipient,
+    from_card_id,
+    recipient_id,
+    transfer_id,
+    amount_cents,
+    idempotency_key,
+    normalized_remark,
+    timestamp,
+    balance_before_cents,
+    balance_after_cents,
+    security_context,
+):
+    masked_card = mask_card_number(card["card_number"])
+    masked_account = _mask_account_number(recipient["account_number"])
+    audit_common = {
+        "transfer_id": transfer_id,
+        "from_card_id": from_card_id,
+        "from_masked_card_number": masked_card,
+        "recipient_id": recipient_id,
+        "recipient_name": recipient["name"],
+        "recipient_masked_account": masked_account,
+        "amount": cents_to_yuan(amount_cents),
+        "risk_level": _risk_level(amount_cents),
+    }
+    before_data = {
+        **audit_common,
+        "balance_before": cents_to_yuan(balance_before_cents),
+    }
+    after_data = {
+        **audit_common,
+        "balance_after": cents_to_yuan(balance_after_cents),
+    }
+    connection.execute(
+        """
+            INSERT INTO operation_logs (
+                operation_type, target_type, target_id, target_display,
+                before_json, after_json, result, message, created_at
+            ) VALUES ('transfer_money', 'transfer', NULL, %s, %s, %s,
+                      'success', '转账成功', %s)
+            """,
+        (
+            f"{recipient['name']}（{masked_account}）",
+            json.dumps(before_data, ensure_ascii=False),
+            json.dumps(after_data, ensure_ascii=False),
+            timestamp,
+        ),
+    )
+
+    completed = _get_completed_transfer(connection, idempotency_key)
+    latest_balance = connection.execute(
+        "SELECT balance_cents FROM cards WHERE card_id = %s", (from_card_id,)
+    ).fetchone()
+    if (
+        completed is None
+        or latest_balance is None
+        or completed["status"] != "completed"
+        or latest_balance["balance_cents"] != balance_after_cents
+    ):
+        raise StorageError(Code.INTEGRITY)
+    write_audit(
+        security_context, connection, "execution", "ok", detail={"amount_cents": amount_cents}
+    )
+    write_audit(
+        security_context,
+        connection,
+        "verification",
+        "ok",
+        detail={"write_verification": "passed"},
+    )
+    result_data = mark_verified(_completed_transfer_data(completed, False))
+    from lifecycle.service import record_commit
+
+    if hasattr(connection, "lock_transfer"):
+        from storage.pg02 import fault
+
+        fault("before_receipt")
+    record_commit(connection, security_context, make_result(True, "转账成功", result_data))
+    if hasattr(connection, "lock_transfer"):
+        connection.assert_transfer_integrity(
+            security_context,
+            idempotency_key,
+            amount_cents,
+            balance_before_cents,
+            balance_after_cents,
+            make_result(True, "转账成功", result_data),
+        )
+        connection.financial = True
+    connection.commit()
+    return make_result(True, "转账成功", result_data)
+
+
+def _post_transfer(
+    connection,
+    scope,
+    from_card_id,
+    recipient_id,
+    amount_cents,
+    idempotency_key,
+    normalized_remark,
+    day,
+    timestamp,
+    security_context,
+    id_provider,
+):
+    # 3) 事务内重新校验业务状态与本卡当日限额。
+    # 归属校验必须先于授权/权限校验，否则跨用户资源会被报成权限异常而泄露存在性。
+    card = connection.execute(
+        "SELECT * FROM cards WHERE card_id = %s AND owner_id = %s",
+        (from_card_id, scope),
+    ).fetchone()
+    recipient = connection.execute(
+        "SELECT * FROM recipients WHERE recipient_id = %s AND owner_id = %s",
+        (recipient_id, scope),
+    ).fetchone()
+    if card is None:
+        connection.rollback()
+        return _failure("card_not_found", "银行卡不存在")
+    if recipient is None:
+        connection.rollback()
+        return _failure("recipient_not_found", "收款人不存在")
+    card_daily_total = _card_daily_transfer_total(connection, from_card_id, day)
+    error_code, state_error = _transfer_state_error(card, recipient, amount_cents, card_daily_total)
+    if state_error:
+        connection.rollback()
+        return _failure(error_code, state_error)
+
+    # 事务内重新计算累计额与所需授权等级：等待期间由 yellow 升为 red 时
+    # 停止执行，要求重新预览、确认并完成强验证（不得降级执行）。
+    try:
+        assert_permission_not_escalated(
+            security_context,
+            "transfer_money",
+            transfer_args(
+                from_card_id,
+                recipient_id,
+                amount_cents,
+                idempotency_key,
+                normalized_remark,
+            ),
+            getattr(security_context, "policy_engine", None),
+        )
+    except PermissionEscalated as error:
+        connection.rollback()
+        return _failure(
+            "permission_escalated",
+            error.message,
+            {"detail_code": "permission_escalated_to_strong_auth"},
+        )
+
+    raw_transfer_id = id_provider() if id_provider is not None else f"tr_{uuid.uuid4().hex}"
+    transfer_id = str(raw_transfer_id).strip()
+    if not TRANSFER_ID_PATTERN.fullmatch(transfer_id):
+        raise ValueError("invalid generated transfer id")
+
+    balance_before_cents = card["balance_cents"]
+    balance_after_cents = balance_before_cents - amount_cents
+    update = connection.execute(
+        """
+            UPDATE cards
+            SET balance_cents = balance_cents - %s
+            WHERE card_id = %s
+              AND status = 'normal'
+              AND balance_cents >= %s
+            """,
+        (amount_cents, from_card_id, amount_cents),
+    )
+    if update.rowcount != 1:
+        raise StorageError(Code.INTEGRITY)
+    if hasattr(connection, "lock_transfer"):
+        from storage.pg02 import fault
+
+        fault("debited")
+
+    connection.execute(
+        """
+            INSERT INTO transfer_orders (
+                transfer_id, idempotency_key, from_card_id, recipient_id,
+                amount_cents, remark, risk_level, status,
+                balance_before_cents, balance_after_cents,
+                created_at, completed_at,
+                owner_id, business_date, principal_id, session_id, authorization_id
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, 'completed', %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            """,
+        (
+            transfer_id,
+            idempotency_key,
+            from_card_id,
+            recipient_id,
+            amount_cents,
+            normalized_remark,
+            _risk_level(amount_cents),
+            balance_before_cents,
+            balance_after_cents,
+            timestamp,
+            timestamp,
+            scope,
+            day,
+            getattr(getattr(security_context, "principal", None), "principal_id", None),
+            getattr(security_context, "session_id", None),
+            getattr(getattr(security_context, "grant", None), "authorization_id", None),
+        ),
+    )
+    if hasattr(connection, "lock_transfer"):
+        from storage.pg02 import fault
+
+        fault("before_ledger")
+    connection.execute(
+        """
+            INSERT INTO transactions (
+                card_id, date, merchant, category, amount_cents, direction,
+                owner_id, transaction_type, classification_source, source_order_id
+            ) VALUES (%s, %s, %s, '转账', %s, 'expense', %s, 'transfer', 'transfer_service', %s)
+            """,
+        (from_card_id, day, recipient["name"], amount_cents, scope, transfer_id),
+    )
+    return _verify_and_commit_transfer(
+        connection,
+        scope,
+        card,
+        recipient,
+        from_card_id,
+        recipient_id,
+        transfer_id,
+        amount_cents,
+        idempotency_key,
+        normalized_remark,
+        timestamp,
+        balance_before_cents,
+        balance_after_cents,
+        security_context,
+    )
+
+
+def _authorize_transfer(
+    connection,
+    security_context,
+    from_card_id,
+    recipient_id,
+    amount_cents,
+    idempotency_key,
+    normalized_remark,
+    now_dt,
+):
+    # 1) 授权消费：绑定身份、Session、操作参数摘要，一次性。
+    try:
+        assert_write_authorization(
+            connection,
+            security_context,
+            "transfer_money",
+            transfer_args(
+                from_card_id,
+                recipient_id,
+                amount_cents,
+                idempotency_key,
+                normalized_remark,
+            ),
+            now=now_dt,
+        )
+    except Exception as error:
+        connection.rollback()
+        return authorization_failure(getattr(error, "message", None), getattr(error, "code", None))
+    write_audit(
+        security_context,
+        connection,
+        "revalidation",
+        "ok",
+        detail={"revalidation": "authorization_consumed"},
+    )
+    if hasattr(connection, "lock_transfer"):
+        from storage.pg02 import fault
+
+        fault("authorization_consumed")
+
+
+def _replay_completed_transfer(
+    connection, scope, from_card_id, recipient_id, amount_cents, idempotency_key, normalized_remark
+):
+    # 2) 幂等：可信身份 + 参数一致时返回既有结果，不重复扣款。
+    existing = _get_completed_transfer(connection, idempotency_key)
+    if existing is not None:
+        same_request = (
+            existing["from_card_id"] == from_card_id
+            and existing["recipient_id"] == recipient_id
+            and existing["amount_cents"] == amount_cents
+            and existing["remark"] == normalized_remark
+            and int(existing["owner_id"]) == scope
+        )
+        if not same_request:
+            connection.rollback()
+            return _failure(
+                "idempotency_conflict",
+                "同一幂等键对应的转账内容不一致，拒绝执行。",
+            )
+        replay = mark_verified(_completed_transfer_data(existing, True))
+        connection.commit()
+        return make_result(True, "转账已完成，本次返回原转账结果", replay)
 
 
 def execute_transfer(
@@ -436,11 +728,7 @@ def execute_transfer(
         or not isinstance(recipient_id, int)
     ):
         return make_result(False, "银行卡编号和收款人编号必须是整数")
-    if (
-        isinstance(amount_cents, bool)
-        or not isinstance(amount_cents, int)
-        or amount_cents <= 0
-    ):
+    if isinstance(amount_cents, bool) or not isinstance(amount_cents, int) or amount_cents <= 0:
         return make_result(False, "转账金额必须是正整数分")
     if not isinstance(idempotency_key, str) or not IDEMPOTENCY_KEY_PATTERN.fullmatch(
         idempotency_key
@@ -463,255 +751,92 @@ def execute_transfer(
     connection = None
     try:
         connection = get_connection()
-        connection.execute("BEGIN IMMEDIATE")
+        connection.lock_owner()
 
-        if hasattr(connection,'lock_transfer'):
-            connection.assert_identity(security_context,now_dt)
-            connection.lock_transfer(from_card_id,recipient_id)
+        if hasattr(connection, "lock_transfer"):
+            connection.assert_identity(security_context, now_dt)
+            connection.lock_transfer(from_card_id, recipient_id)
             # Legal retry uses the same authenticated owner and exact parameters,
             # before attempting to consume an already-spent authorization.
-            prior=_get_completed_transfer(connection,idempotency_key)
+            prior = _get_completed_transfer(connection, idempotency_key)
             if prior is not None:
                 connection.rollback()
-                if (prior['from_card_id'],prior['recipient_id'],prior['amount_cents'],prior['remark']) != (
-                        from_card_id,recipient_id,amount_cents,normalized_remark):
-                    return _failure('idempotency_conflict','请求键已绑定其他参数')
+                if (
+                    prior["from_card_id"],
+                    prior["recipient_id"],
+                    prior["amount_cents"],
+                    prior["remark"],
+                ) != (from_card_id, recipient_id, amount_cents, normalized_remark):
+                    return _failure("idempotency_conflict", "请求键已绑定其他参数")
                 from storage.pg02 import recover_transfer
+
                 connection.close()
-                connection=None
-                return recover_transfer(idempotency_key,from_card_id,recipient_id,amount_cents,normalized_remark,replay=True)
-
-        # 1) 授权消费：绑定身份、Session、操作参数摘要，一次性。
-        try:
-            assert_write_authorization(
-                connection,
-                security_context,
-                "transfer_money",
-                transfer_args(
-                    from_card_id, recipient_id, amount_cents, idempotency_key,
+                connection = None
+                return recover_transfer(
+                    idempotency_key,
+                    from_card_id,
+                    recipient_id,
+                    amount_cents,
                     normalized_remark,
-                ),
-                now=now_dt,
-            )
-        except Exception as error:
-            connection.rollback()
-            return authorization_failure(
-                getattr(error, "message", None), getattr(error, "code", None)
-            )
-        write_audit(security_context, connection, "revalidation", "ok",
-                    detail={"revalidation": "authorization_consumed"})
-        if hasattr(connection,'lock_transfer'):
-            from storage.pg02 import fault
-            fault('authorization_consumed')
-
-        # 2) 幂等：可信身份 + 参数一致时返回既有结果，不重复扣款。
-        existing = _get_completed_transfer(connection, idempotency_key)
-        if existing is not None:
-            same_request = (
-                existing["from_card_id"] == from_card_id
-                and existing["recipient_id"] == recipient_id
-                and existing["amount_cents"] == amount_cents
-                and existing["remark"] == normalized_remark
-                and int(existing["owner_id"]) == scope
-            )
-            if not same_request:
-                connection.rollback()
-                return _failure(
-                    "idempotency_conflict",
-                    "同一幂等键对应的转账内容不一致，拒绝执行。",
+                    replay=True,
                 )
-            replay = mark_verified(_completed_transfer_data(existing, True))
-            connection.commit()
-            return make_result(True, "转账已完成，本次返回原转账结果", replay)
 
-        # 3) 事务内重新校验业务状态与本卡当日限额。
-        # 归属校验必须先于授权/权限校验，否则跨用户资源会被报成权限异常而泄露存在性。
-        card = connection.execute(
-            "SELECT * FROM cards WHERE card_id = ? AND owner_id = ?",
-            (from_card_id, scope),
-        ).fetchone()
-        recipient = connection.execute(
-            "SELECT * FROM recipients WHERE recipient_id = ? AND owner_id = ?",
-            (recipient_id, scope),
-        ).fetchone()
-        if card is None:
-            connection.rollback()
-            return _failure("card_not_found", "银行卡不存在")
-        if recipient is None:
-            connection.rollback()
-            return _failure("recipient_not_found", "收款人不存在")
-        card_daily_total = _card_daily_transfer_total(connection, from_card_id, day)
-        error_code, state_error = _transfer_state_error(
-            card, recipient, amount_cents, card_daily_total
+        failure = _authorize_transfer(
+            connection,
+            security_context,
+            from_card_id,
+            recipient_id,
+            amount_cents,
+            idempotency_key,
+            normalized_remark,
+            now_dt,
         )
-        if state_error:
-            connection.rollback()
-            return _failure(error_code, state_error)
+        if failure is not None:
+            return failure
 
-        # 事务内重新计算累计额与所需授权等级：等待期间由 yellow 升为 red 时
-        # 停止执行，要求重新预览、确认并完成强验证（不得降级执行）。
-        try:
-            assert_permission_not_escalated(
-                security_context,
-                "transfer_money",
-                transfer_args(
-                    from_card_id, recipient_id, amount_cents, idempotency_key,
-                    normalized_remark,
-                ),
-                getattr(security_context, "policy_engine", None),
-            )
-        except PermissionEscalated as error:
-            connection.rollback()
-            return _failure(
-                "permission_escalated",
-                error.message,
-                {"detail_code": "permission_escalated_to_strong_auth"},
-            )
-
-        raw_transfer_id = (
-            id_provider() if id_provider is not None else f"tr_{uuid.uuid4().hex}"
+        replayed = _replay_completed_transfer(
+            connection,
+            scope,
+            from_card_id,
+            recipient_id,
+            amount_cents,
+            idempotency_key,
+            normalized_remark,
         )
-        transfer_id = str(raw_transfer_id).strip()
-        if not TRANSFER_ID_PATTERN.fullmatch(transfer_id):
-            raise ValueError("invalid generated transfer id")
+        if replayed is not None:
+            return replayed
 
-        balance_before_cents = card["balance_cents"]
-        balance_after_cents = balance_before_cents - amount_cents
-        update = connection.execute(
-            """
-            UPDATE cards
-            SET balance_cents = balance_cents - ?
-            WHERE card_id = ?
-              AND status = 'normal'
-              AND balance_cents >= ?
-            """,
-            (amount_cents, from_card_id, amount_cents),
+        return _post_transfer(
+            connection,
+            scope,
+            from_card_id,
+            recipient_id,
+            amount_cents,
+            idempotency_key,
+            normalized_remark,
+            day,
+            timestamp,
+            security_context,
+            id_provider,
         )
-        if update.rowcount != 1:
-            raise sqlite3.IntegrityError("conditional balance update failed")
-        if hasattr(connection,'lock_transfer'):
-            from storage.pg02 import fault
-            fault('debited')
-
-        connection.execute(
-            """
-            INSERT INTO transfer_orders (
-                transfer_id, idempotency_key, from_card_id, recipient_id,
-                amount_cents, remark, risk_level, status,
-                balance_before_cents, balance_after_cents,
-                created_at, completed_at,
-                owner_id, business_date, principal_id, session_id, authorization_id
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'completed', ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                transfer_id,
-                idempotency_key,
-                from_card_id,
-                recipient_id,
-                amount_cents,
-                normalized_remark,
-                _risk_level(amount_cents),
-                balance_before_cents,
-                balance_after_cents,
-                timestamp,
-                timestamp,
-                scope,
-                day,
-                getattr(getattr(security_context, "principal", None), "principal_id", None),
-                getattr(security_context, "session_id", None),
-                getattr(getattr(security_context, "grant", None), "authorization_id", None),
-            ),
-        )
-        if hasattr(connection,'lock_transfer'):
-            from storage.pg02 import fault
-            fault('before_ledger')
-        connection.execute(
-            """
-            INSERT INTO transactions (
-                card_id, date, merchant, category, amount_cents, direction,
-                owner_id, transaction_type, classification_source, source_order_id
-            ) VALUES (?, ?, ?, '转账', ?, 'expense', ?, 'transfer', 'transfer_service', ?)
-            """,
-            (from_card_id, day, recipient["name"], amount_cents, scope, transfer_id),
-        )
-
-        masked_card = mask_card_number(card["card_number"])
-        masked_account = _mask_account_number(recipient["account_number"])
-        audit_common = {
-            "transfer_id": transfer_id,
-            "from_card_id": from_card_id,
-            "from_masked_card_number": masked_card,
-            "recipient_id": recipient_id,
-            "recipient_name": recipient["name"],
-            "recipient_masked_account": masked_account,
-            "amount": cents_to_yuan(amount_cents),
-            "risk_level": _risk_level(amount_cents),
-        }
-        before_data = {
-            **audit_common,
-            "balance_before": cents_to_yuan(balance_before_cents),
-        }
-        after_data = {
-            **audit_common,
-            "balance_after": cents_to_yuan(balance_after_cents),
-        }
-        connection.execute(
-            """
-            INSERT INTO operation_logs (
-                operation_type, target_type, target_id, target_display,
-                before_json, after_json, result, message, created_at
-            ) VALUES ('transfer_money', 'transfer', NULL, ?, ?, ?,
-                      'success', '转账成功', ?)
-            """,
-            (
-                f"{recipient['name']}（{masked_account}）",
-                json.dumps(before_data, ensure_ascii=False),
-                json.dumps(after_data, ensure_ascii=False),
-                timestamp,
-            ),
-        )
-
-        completed = _get_completed_transfer(connection, idempotency_key)
-        latest_balance = connection.execute(
-            "SELECT balance_cents FROM cards WHERE card_id = ?", (from_card_id,)
-        ).fetchone()
-        if (
-            completed is None
-            or latest_balance is None
-            or completed["status"] != "completed"
-            or latest_balance["balance_cents"] != balance_after_cents
-        ):
-            raise sqlite3.IntegrityError("transfer verification failed")
-        write_audit(security_context, connection, "execution", "ok",
-                    detail={"amount_cents": amount_cents})
-        write_audit(security_context, connection, "verification", "ok",
-                    detail={"write_verification": "passed"})
-        result_data = mark_verified(_completed_transfer_data(completed, False))
-        from lifecycle.service import record_commit
-        if hasattr(connection,'lock_transfer'):
-            from storage.pg02 import fault
-            fault('before_receipt')
-        record_commit(connection, security_context, make_result(True, "转账成功", result_data))
-        if hasattr(connection,'lock_transfer'):
-            connection.assert_transfer_integrity(security_context,idempotency_key,amount_cents,
-                balance_before_cents,balance_after_cents,make_result(True,"转账成功",result_data))
-            connection.financial=True
-        connection.commit()
-        return make_result(True, "转账成功", result_data)
     except AuditFailure as error:
         if connection is not None:
             connection.rollback()
         return _failure(error.code, error.message)
     except Exception as error:
-        if getattr(error,'pg02_commit_unknown',False):
+        if getattr(error, "pg02_commit_unknown", False):
             if connection is not None:
                 connection.close()
-                connection=None
+                connection = None
             from storage.pg02 import recover_transfer
-            return recover_transfer(idempotency_key,from_card_id,recipient_id,amount_cents,normalized_remark)
-        if hasattr(connection,'lock_transfer'):
+
+            return recover_transfer(
+                idempotency_key, from_card_id, recipient_id, amount_cents, normalized_remark
+            )
+        if hasattr(connection, "lock_transfer"):
             import logging
-            logging.getLogger('pg02').error('PG02 transfer rejected: %s',type(error).__name__)
+
+            logging.getLogger("pg02").error("PG02 transfer rejected: %s", type(error).__name__)
         if connection is not None:
             connection.rollback()
         return make_result(False, "转账失败，资金和业务数据未发生变化")

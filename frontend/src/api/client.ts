@@ -1,13 +1,42 @@
 import type { Binding, Factor, Json, Login, NLResponse, Plan, ReadEnvelope, SecureTask, TaskAction, TaskView, UiState } from '../integrationTypes'
 const BASE = (import.meta.env.VITE_API_BASE || '/api').replace(/\/$/, '')
+const credentials = new Map<string, {token: string; expiresAt: number}>()
+const credentialKey = (sid: string) => `banking-agent-credential:${sid}`
+
+function forgetCredential(sid: string) {
+  credentials.delete(sid)
+  try { sessionStorage.removeItem(credentialKey(sid)) } catch { /* Tab storage unavailable. */ }
+}
+
+function accessToken(sid: string): string | undefined {
+  let credential = credentials.get(sid)
+  if (!credential) {
+    try { credential = JSON.parse(sessionStorage.getItem(credentialKey(sid)) || 'null') }
+    catch { /* Tab storage unavailable. */ }
+  }
+  if (credential && typeof credential.token === 'string' && credential.expiresAt > Date.now()) {
+    return credential.token
+  }
+  if (credential) forgetCredential(sid)
+}
+
+export function hasSessionCredential(sid: string): boolean {
+  return Boolean(accessToken(sid))
+}
+
+export function authHeaders(sid?: string): Record<string, string> {
+  const token = sid && accessToken(sid)
+  return token ? { Authorization: `Bearer ${token}` } : {}
+}
+
 export interface DialogueStreamEvent {type:string;text:string;done:boolean}
 /** Only server-reviewed answer snapshots are accepted here, never model deltas. */
 export async function readDialogueStream<T>(path:string,sid:string,body:unknown,onEvent:(event:DialogueStreamEvent)=>void,limits={totalMs:270000,idleMs:30000}):Promise<T>{
   if(navigator.onLine===false)throw new ApiError('offline_before_submit','网络已断开，消息尚未发出。连接后可核实并重试。')
   const controller=new AbortController(),deadline=setTimeout(()=>controller.abort(),limits.totalMs)
   let response:Response
-  try{response=await fetch(`${BASE}${path}`,{method:'POST',cache:'no-store',signal:controller.signal,headers:{'Content-Type':'application/json',Authorization:`Bearer ${sid}`},body:JSON.stringify(body)})}catch{clearTimeout(deadline);throw new ApiError('network_error','连接中断或等待超时，请先核实原轮次；未自动重发。')}
-  if(!response.ok){let timer:ReturnType<typeof setTimeout>|undefined,value:any
+  try{response=await fetch(`${BASE}${path}`,{method:'POST',cache:'no-store',signal:controller.signal,headers:{'Content-Type':'application/json',...authHeaders(sid)},body:JSON.stringify(body)})}catch{clearTimeout(deadline);throw new ApiError('network_error','连接中断或等待超时，请先核实原轮次；未自动重发。')}
+  if(!response.ok){if(response.status===401)forgetCredential(sid);let timer:ReturnType<typeof setTimeout>|undefined,value:any
     try{value=await Promise.race([response.json().catch(()=>null),new Promise(resolve=>{timer=setTimeout(()=>resolve(null),2000)})])}
     finally{if(timer!==undefined)clearTimeout(timer);clearTimeout(deadline);controller.abort()}
     throw new ApiError(value?.error?.code||value?.code||'request_failed',value?.error?.message||value?.message||'暂时无法接收回复，请读取本条消息状态后再试。',response.status,value?.data??null)
@@ -49,7 +78,7 @@ export async function request<T>(path: string, sid?: string, method = 'GET', bod
   let response: Response
   try {
     response = await fetch(`${BASE}${path}`, { method, cache: 'no-store',signal:controller.signal,
-      headers: { 'Content-Type': body instanceof Blob ? 'application/octet-stream' : 'application/json', ...(sid ? { Authorization: `Bearer ${sid}` } : {}) },
+      headers: { 'Content-Type': body instanceof Blob ? 'application/octet-stream' : 'application/json', ...authHeaders(sid) },
       body: body instanceof Blob ? body : body === undefined ? undefined : JSON.stringify(body) })
   } catch {
     clearTimeout(timer)
@@ -59,6 +88,7 @@ export async function request<T>(path: string, sid?: string, method = 'GET', bod
   try { value = await response.json() } catch { throw new ApiError(read?'invalid_response':'commit_outcome_unknown', '服务结果未能完整读取，请核对原任务或轮次；未自动重提。', response.status) }
   finally{clearTimeout(timer)}
   if (!response.ok) {
+    if (response.status === 401 && sid) forgetCredential(sid)
     const p = value as { code?: string; message?: string; data?: unknown; error?: {code: string; message: string} }
     const code = p.error?.code || p.code || 'request_failed'
     const message = p.error?.message || p.message
@@ -67,38 +97,49 @@ export async function request<T>(path: string, sid?: string, method = 'GET', bod
   }
   return value as T
 }
-const secure = (sid: string) => `/secure/sessions/${encodeURIComponent(sid)}`
-const v2 = (sid: string) => `/v2/sessions/${encodeURIComponent(sid)}`
-const taskPath = (sid: string, tid: string) => `${secure(sid)}/tasks/${encodeURIComponent(tid)}`
+const me = '/me'
+const taskPath = (tid: string) => `${me}/tasks/${encodeURIComponent(tid)}`
 export const realApi = {
-  login: (username: string, password: string) => request<Login>('/v2/auth/login', undefined, 'POST', { username, password }),
-  logout: (sid: string) => request(`/v2/auth/logout?session_id=${encodeURIComponent(sid)}`, sid, 'POST'),
-  health: () => request<{ backend_version: string; llm_configured: boolean }>('/v1/health'),
-  state: (sid: string) => request<UiState>(`${secure(sid)}/ui-state`, sid),
+  login: async (username: string, password: string) => {
+    const { access_token, ...session } = await request<Login & {access_token: string}>(
+      '/auth/login', undefined, 'POST', { username, password },
+    )
+    const credential = {token: access_token, expiresAt: Date.parse(session.credential_expires_at)}
+    credentials.set(session.session_id, credential)
+    try { sessionStorage.setItem(credentialKey(session.session_id), JSON.stringify(credential)) }
+    catch { /* Tab storage unavailable. */ }
+    return session
+  },
+  logout: async (sid: string) => {
+    const result = await request('/auth/logout', sid, 'POST')
+    forgetCredential(sid)
+    return result
+  },
+  health: () => request<{ backend_version: string; llm_configured: boolean }>('/health'),
+  state: (sid: string) => request<UiState>(`${me}/state`, sid),
   chat: (sid: string, message: string, intent_mode: 'analysis' | 'action') =>
-    request<NLResponse>(`/v1/chat?session_id=${encodeURIComponent(sid)}`, sid, 'POST', { message, intent_mode }),
+    request<NLResponse>(`${me}/chat`, sid, 'POST', { message, intent_mode }),
   read: (sid: string, tool: string, args: Record<string, Json>, authorize_query = false) =>
-    request<ReadEnvelope>(`${v2(sid)}/read`, sid, 'POST', { tool, arguments: args, authorize_query }),
+    request<ReadEnvelope>(`${me}/read`, sid, 'POST', { tool, arguments: args, authorize_query }),
   analysis: (sid: string, tool: string, args: Record<string, Json>) =>
     request<{ business: { message: string }; analyses: { result: Json }[]; error: { code: string; message: string } | null }>(
-      `/analysis/sessions/${encodeURIComponent(sid)}/read`, sid, 'POST', { tool, arguments: args }),
-  createTask: (sid: string, plan: Plan, binding?:import('../components/phoneResolution').PhoneBinding) => request<SecureTask>(binding?`${secure(sid)}/mobile/phone-transfer`:`${secure(sid)}/tasks`, sid, 'POST', binding?{plan,binding}:{plan}),
-  tasks: (sid: string) => request<{ tasks: TaskView[] }>(`${secure(sid)}/tasks`, sid),
-  task: (sid: string, tid: string) => request<SecureTask>(taskPath(sid, tid), sid),
+      '/me/analysis/read', sid, 'POST', { tool, arguments: args }),
+  createTask: (sid: string, plan: Plan, binding?:import('../components/phoneResolution').PhoneBinding) => request<SecureTask>(binding?`${me}/mobile/phone-transfer`:`${me}/tasks`, sid, 'POST', binding?{plan,binding}:{plan}),
+  tasks: (sid: string) => request<{ tasks: TaskView[] }>(`${me}/tasks`, sid),
+  task: (sid: string, tid: string) => request<SecureTask>(taskPath(tid), sid),
   act: (sid: string, task: TaskView, action: TaskAction, values: Record<string, unknown> = {}) =>
-    request<SecureTask>(`${taskPath(sid, task.task.task_id)}/${action}`, sid, 'POST', { ...values, revision: task.revision }),
+    request<SecureTask>(`${taskPath(task.task.task_id)}/${action}`, sid, 'POST', { ...values, revision: task.revision }),
   confirm: (binding: Binding, text: string) => request<SecureTask>(
-    `${secure(binding.sessionId)}/ui/tasks/${encodeURIComponent(binding.taskId)}/confirm`, binding.sessionId, 'POST',
+    `${me}/ui/tasks/${encodeURIComponent(binding.taskId)}/confirm`, binding.sessionId, 'POST',
     { revision: binding.revision, preview_id: binding.previewId, text }),
   verify: (binding: Binding, code: string, method: 'totp' | 'mock_otp') => {
     if (!binding.challengeId) throw new ApiError('challenge_not_found', '当前操作没有验证挑战。')
-    if (method === 'totp') return request(`${secure(binding.sessionId)}/challenges/${encodeURIComponent(binding.challengeId)}/verify`,
+    if (method === 'totp') return request(`${me}/challenges/${encodeURIComponent(binding.challengeId)}/verify`,
       binding.sessionId, 'POST', { code, task_id: binding.taskId, revision: binding.revision, preview_id: binding.previewId })
-    return request<ReadEnvelope>(`${v2(binding.sessionId)}/challenges/${encodeURIComponent(binding.challengeId)}/verify`,
-      binding.sessionId, 'POST', { code })
+    throw new ApiError('unsupported_authentication_method', '此验证方式已停用，请同步任务并使用当前安全验证方式。')
   },
-  factor: (sid: string) => request<Factor>(`${secure(sid)}/factor`, sid),
-  enroll: (sid: string, password: string) => request<{ otpauth_uri: string; expires_at: string }>(`${secure(sid)}/factor/enroll`, sid, 'POST', { password }),
-  confirmFactor: (sid: string, code: string) => request<Factor>(`${secure(sid)}/factor/confirm`, sid, 'POST', { code }),
-  audit: (sid: string, tid: string) => request<{ records: Json[]; truncated: boolean }>(`${taskPath(sid, tid)}/audit`, sid),
+  factor: (sid: string) => request<Factor>(`${me}/factor`, sid),
+  enroll: (sid: string, password: string) => request<{ otpauth_uri: string; expires_at: string }>(`${me}/factor/enroll`, sid, 'POST', { password }),
+  confirmFactor: (sid: string, code: string) => request<Factor>(`${me}/factor/confirm`, sid, 'POST', { code }),
+  audit: (sid: string, tid: string) => request<{ records: Json[]; truncated: boolean }>(`${taskPath(tid)}/audit`, sid),
 }

@@ -151,9 +151,7 @@ class BusinessStateSnapshot(StrictSecurityModel):
 
     def summary(self) -> dict[str, Any]:
         return {
-            key: value
-            for key, value in self.model_dump(mode="json").items()
-            if value is not None
+            key: value for key, value in self.model_dump(mode="json").items() if value is not None
         }
 
 
@@ -173,9 +171,7 @@ class PolicyDecision(StrictSecurityModel):
     action_digest: str = Field(min_length=16, max_length=128)
     summary: str = Field(min_length=1, max_length=400)
     resources: list[ResourceRef] = Field(default_factory=list)
-    business_state: BusinessStateSnapshot = Field(
-        default_factory=BusinessStateSnapshot
-    )
+    business_state: BusinessStateSnapshot = Field(default_factory=BusinessStateSnapshot)
     threshold_cents: int | None = Field(default=None, ge=0)
     projected_total_cents: int | None = Field(default=None, ge=0)
     decided_at: datetime
@@ -255,8 +251,7 @@ class ChallengePublicView(StrictSecurityModel):
     session_id: str
     permission_level: PermissionLevel
     method: Literal["none", "confirmation", "mock_otp", "totp", "payment"] = "mock_otp"
-    status: Literal["pending", "verified", "consumed", "expired", "cancelled",
-                    "failed"] = "pending"
+    status: Literal["pending", "verified", "consumed", "expired", "cancelled", "failed"] = "pending"
     attempts_remaining: int = Field(ge=0)
     max_attempts: int = Field(ge=1)
     created_at: datetime
@@ -336,7 +331,9 @@ class AuditRecord(StrictSecurityModel):
     decision_id: str | None = Field(default=None, max_length=64)
     challenge_id: str | None = Field(default=None, max_length=64)
     authorization_id: str | None = Field(default=None, max_length=64)
-    authentication_method: Literal["none", "confirmation", "mock_otp", "totp", "payment"] | None = None
+    authentication_method: Literal["none", "confirmation", "mock_otp", "totp", "payment"] | None = (
+        None
+    )
     reason_codes: list[str] = Field(default_factory=list)
     error_code: str | None = Field(default=None, max_length=64)
     detail: dict[str, Any] = Field(default_factory=dict)

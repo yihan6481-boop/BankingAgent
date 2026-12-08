@@ -1,3 +1,4 @@
+import {authHeaders} from '../api/client'
 export interface VoiceCapabilities {configured:boolean;reason?:string;accepted_mime_types:string[];max_bytes:number;max_duration_ms:number}
 export type VoiceHandle={readonly active:boolean;start:()=>void;stop:()=>void;cancel:()=>void}
 type Callbacks={onRecording:(value:boolean)=>void;onNote:(text:string)=>void;onText:(text:string)=>void;onDone:()=>void;onActivity?:(active:boolean)=>void;onProcessing?:()=>void}
@@ -5,7 +6,7 @@ const base=()=>((import.meta.env?.VITE_API_BASE as string)||'/api').replace(/\/$
 export const voiceMessage=(code:string)=>({voice_not_configured:'录音转写服务未配置，可使用可用的浏览器识别或继续打字。',voice_configuration_invalid:'录音转写服务配置无效，请联系维护人员；可继续打字。',voice_format_unsupported:'本机录音格式与转写服务不匹配，可继续打字。',voice_recording_invalid:'录音文件未正常生成，请重试或继续打字。',voice_audio_size_invalid:'录音为空或过大，请缩短录音后重试。',voice_duration_invalid:'录音时长无效，请重新录制。',voice_service_busy:'转写服务繁忙，请稍后重试或继续打字。',voice_service_unavailable:'语音识别服务不可用或连接中断，可继续打字。',voice_service_permission_failed:'转写服务凭据未被接受，与手机麦克风权限无关；可继续打字。',voice_recognition_timeout:'语音识别超时，本次未回填，可继续打字。',voice_no_text:'没有识别到文字，可重试或继续打字。',voice_service_invalid_response:'转写服务未返回有效文字，可继续打字。',voice_request_in_progress:'原录音仍在识别，请勿重复提交；可继续打字。',voice_request_conflict:'原录音身份不匹配，本次未采用，可继续打字。'} as Record<string,string>)[code]||'语音处理未完成，可重试或继续打字。'
 
 export async function voiceCapabilities(sid:string,signal:AbortSignal):Promise<VoiceCapabilities>{
-  const response=await fetch(`${base()}/secure/sessions/${encodeURIComponent(sid)}/voice/capabilities`,{cache:'no-store',headers:{Authorization:`Bearer ${sid}`},signal})
+  const response=await fetch(`${base()}/me/voice/capabilities`,{cache:'no-store',headers:{...authHeaders(sid)},signal})
   if(!response.ok)throw Error('voice_service_unavailable')
   return response.json()
 }
@@ -17,7 +18,7 @@ export function recordingMime(recorder:typeof MediaRecorder|undefined,accepted:s
 
 export async function uploadRecording(sid:string,audio:Blob,duration:number,requestId:string,signal:AbortSignal){
   let response:Response
-  try{response=await fetch(`${base()}/secure/sessions/${encodeURIComponent(sid)}/voice/transcriptions`,{method:'POST',cache:'no-store',signal,headers:{Authorization:`Bearer ${sid}`,'Content-Type':audio.type,'X-Voice-Request-ID':requestId,'X-Audio-Duration-Ms':String(Math.max(1,Math.round(duration)))},body:audio})}
+  try{response=await fetch(`${base()}/me/voice/transcriptions`,{method:'POST',cache:'no-store',signal,headers:{...authHeaders(sid),'Content-Type':audio.type,'X-Voice-Request-ID':requestId,'X-Audio-Duration-Ms':String(Math.max(1,Math.round(duration)))},body:audio})}
   catch{throw Error(signal.aborted?'voice_recognition_timeout':'voice_service_unavailable')}
   let result:any
   try{result=await response.json()}catch{throw Error('voice_service_invalid_response')}

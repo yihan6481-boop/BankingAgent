@@ -17,13 +17,13 @@ import argparse
 import sys
 import time
 
-from .mock_inbox import inbox, mock_inbox_token
+from .mock_inbox import inbox
 
 
 def _print_entry(entry: dict):
     print(
         f"[{entry.get('created_at', '?')}] action={entry.get('action', '?')} "
-        f"challenge={entry.get('challenge_id', '?')} "
+        f"challenge={entry.get('challenge_id', '%s')} "
         f"user={entry.get('user_id', '?')} code={entry.get('code', '?')} "
         f"expires={entry.get('expires_at', '?')}"
     )
@@ -31,16 +31,10 @@ def _print_entry(entry: dict):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="python -m security.otp_inbox")
-    parser.add_argument(
-        "command", nargs="?", default="list", choices=["list", "latest", "watch", "token"]
-    )
+    parser.add_argument("command", nargs="%s", default="list", choices=["list", "latest", "watch"])
     parser.add_argument("--challenge-id", default=None)
     parser.add_argument("--interval", type=float, default=1.0)
     arguments = parser.parse_args(argv)
-
-    if arguments.command == "token":
-        print(mock_inbox_token())
-        return 0
 
     if arguments.command == "latest":
         entry = inbox.latest(arguments.challenge_id)

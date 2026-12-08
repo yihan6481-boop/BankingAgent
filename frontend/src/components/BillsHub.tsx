@@ -13,7 +13,7 @@ export function BillsHub({sid, busy, onBusiness, onChat, onPayments}:{sid:string
  const [selectedTransaction,setSelectedTransaction]=useState<number|null>(null)
  const [month,setMonth]=useState(currentMonth)
  const [summary,setSummary]=useState<{income_cents:number;expense_cents:number;refund_cents:number;count:number}|null>(null)
- useEffect(()=>{let live=true;setSummary(null);void request<any>(`/secure/sessions/${sid}/mobile/monthly-summary?month=${month}`,sid).then(v=>{if(live)setSummary(v)}).catch(e=>{if(live)setError(e.message)});return()=>{live=false}},[sid,month])
+ useEffect(()=>{let live=true;setSummary(null);void request<any>(`/me/mobile/monthly-summary?month=${month}`,sid).then(v=>{if(live)setSummary(v)}).catch(e=>{if(live)setError(e.message)});return()=>{live=false}},[sid,month])
  const [spending,setSpending]=useState<MonthlySpendingData|null>(null)
  const [categories,setCategories]=useState<CategorySpendingData|null>(null)
  const [ledger,setLedger]=useState<UiResult|null>(null)

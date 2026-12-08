@@ -1,6 +1,6 @@
 """从 SQLite 查询交易流水并完成账单统计（V0.7.0：按归属范围隔离）。"""
 
-import sqlite3
+from storage.errors import StorageError
 from datetime import datetime
 
 from database import get_connection
@@ -26,7 +26,7 @@ def _card_exists(connection, card_id, scope):
         return True
     return (
         connection.execute(
-            "SELECT 1 FROM cards WHERE card_id = ? AND owner_id = ?",
+            "SELECT 1 FROM cards WHERE card_id = %s AND owner_id = %s",
             (card_id, scope),
         ).fetchone()
         is not None
@@ -49,7 +49,7 @@ def _transaction_rows(connection, month, card_id=None, scope=0):
             SELECT t.*, c.card_number
             FROM visible_transactions AS t
             JOIN cards AS c ON c.card_id = t.card_id
-            WHERE t.date LIKE ? AND t.owner_id = ? AND c.owner_id=t.owner_id
+            WHERE t.date LIKE %s AND t.owner_id = %s AND c.owner_id=t.owner_id
             ORDER BY t.date, t.event_at NULLS LAST, t.transaction_id
             """,
             (pattern, scope),
@@ -59,7 +59,7 @@ def _transaction_rows(connection, month, card_id=None, scope=0):
         SELECT t.*, c.card_number
         FROM visible_transactions AS t
         JOIN cards AS c ON c.card_id = t.card_id
-        WHERE t.date LIKE ? AND t.card_id = ? AND t.owner_id = ? AND c.owner_id=t.owner_id
+        WHERE t.date LIKE %s AND t.card_id = %s AND t.owner_id = %s AND c.owner_id=t.owner_id
         ORDER BY t.date, t.event_at NULLS LAST, t.transaction_id
         """,
         (pattern, card_id, scope),
@@ -76,10 +76,12 @@ def _safe_transaction(row):
         "category": row["category"],
         "amount": cents_to_yuan(row["amount_cents"]),
         "direction": row["direction"],
-        "event_at": row.get('event_at').isoformat(timespec='seconds') if row.get('event_at') else None,
-        "time_source": row.get('time_source') or 'date_only',
-        "transaction_type": row.get('transaction_type','unknown'),
-        "status": 'success',
+        "event_at": row.get("event_at").isoformat(timespec="seconds")
+        if row.get("event_at")
+        else None,
+        "time_source": row.get("time_source") or "date_only",
+        "transaction_type": row.get("transaction_type", "unknown"),
+        "status": "success",
     }
 
 
@@ -93,13 +95,12 @@ def get_transactions_by_month(month, card_id=None, principal: Principal | None =
         if error:
             return error
         matched = [
-            _safe_transaction(row)
-            for row in _transaction_rows(connection, month, card_id, scope)
+            _safe_transaction(row) for row in _transaction_rows(connection, month, card_id, scope)
         ]
         if not matched:
             return make_result(True, f"{month} 该期间已记录数据中未发现相关流水；数据覆盖未知", [])
         return make_result(True, f"{month} 共查询到 {len(matched)} 条流水", matched)
-    except sqlite3.Error:
+    except StorageError:
         return make_result(False, "交易流水查询失败，请稍后重试")
     finally:
         if connection is not None:
@@ -114,7 +115,7 @@ def _expense_summary(connection, month, card_id=None, scope=0):
             SELECT COUNT(*) AS expense_count,
                    COALESCE(SUM(amount_cents), 0) AS total_cents
             FROM visible_transactions
-            WHERE date LIKE ? AND direction = ? AND owner_id = ?
+            WHERE date LIKE %s AND direction = %s AND owner_id = %s
               AND EXISTS (SELECT 1 FROM cards c WHERE c.card_id=visible_transactions.card_id AND c.owner_id=visible_transactions.owner_id)
             """,
             (pattern, "expense", scope),
@@ -124,7 +125,7 @@ def _expense_summary(connection, month, card_id=None, scope=0):
         SELECT COUNT(*) AS expense_count,
                COALESCE(SUM(amount_cents), 0) AS total_cents
         FROM visible_transactions
-        WHERE date LIKE ? AND direction = ? AND card_id = ? AND owner_id = ?
+        WHERE date LIKE %s AND direction = %s AND card_id = %s AND owner_id = %s
           AND EXISTS (SELECT 1 FROM cards c WHERE c.card_id=visible_transactions.card_id AND c.owner_id=visible_transactions.owner_id)
         """,
         (pattern, "expense", card_id, scope),
@@ -158,7 +159,7 @@ def get_monthly_spending(month, card_id=None, principal: Principal | None = None
                 "card_id": card_id,
             },
         )
-    except sqlite3.Error:
+    except StorageError:
         return make_result(False, "月度支出统计失败，请稍后重试")
     finally:
         if connection is not None:
@@ -180,7 +181,7 @@ def get_category_spending(month, card_id=None, principal: Principal | None = Non
                 """
                 SELECT category, SUM(amount_cents) AS total_cents
                 FROM visible_transactions
-                WHERE date LIKE ? AND direction = ? AND owner_id = ?
+                WHERE date LIKE %s AND direction = %s AND owner_id = %s
                 GROUP BY category
                 ORDER BY total_cents DESC, category
                 """,
@@ -191,8 +192,8 @@ def get_category_spending(month, card_id=None, principal: Principal | None = Non
                 """
                 SELECT category, SUM(amount_cents) AS total_cents
                 FROM visible_transactions
-                WHERE date LIKE ? AND direction = ? AND card_id = ?
-                  AND owner_id = ?
+                WHERE date LIKE %s AND direction = %s AND card_id = %s
+                  AND owner_id = %s
                 GROUP BY category
                 ORDER BY total_cents DESC, category
                 """,
@@ -208,7 +209,11 @@ def get_category_spending(month, card_id=None, principal: Principal | None = Non
                 "amount": cents_to_yuan(row["total_cents"]),
                 "percentage": percentage,
             }
-        message = "消费分类统计完成" if categories else f"{month} 该期间已记录数据中未发现相关流水；分类记录汇总为零，数据覆盖未知"
+        message = (
+            "消费分类统计完成"
+            if categories
+            else f"{month} 该期间已记录数据中未发现相关流水；分类记录汇总为零，数据覆盖未知"
+        )
         return make_result(
             True,
             message,
@@ -219,7 +224,7 @@ def get_category_spending(month, card_id=None, principal: Principal | None = Non
                 "categories": categories,
             },
         )
-    except sqlite3.Error:
+    except StorageError:
         return make_result(False, "消费分类统计失败，请稍后重试")
     finally:
         if connection is not None:
@@ -240,12 +245,8 @@ def compare_monthly_spending(
         error = _validate_query(connection, target_month, card_id, scope)
         if error:
             return error
-        base_cents = _expense_summary(
-            connection, base_month, card_id, scope
-        )["total_cents"]
-        target_cents = _expense_summary(
-            connection, target_month, card_id, scope
-        )["total_cents"]
+        base_cents = _expense_summary(connection, base_month, card_id, scope)["total_cents"]
+        target_cents = _expense_summary(connection, target_month, card_id, scope)["total_cents"]
         change_cents = target_cents - base_cents
         if change_cents > 0:
             direction = "增加"
@@ -273,7 +274,7 @@ def compare_monthly_spending(
                 "card_id": card_id,
             },
         )
-    except sqlite3.Error:
+    except StorageError:
         return make_result(False, "月份消费对比失败，请稍后重试")
     finally:
         if connection is not None:

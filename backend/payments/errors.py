@@ -3,6 +3,7 @@
 HTTP layer preserves the project convention ``{code, message}`` for new
 business APIs; the existing foundation tool protocol keeps its own envelope.
 """
+
 from __future__ import annotations
 
 

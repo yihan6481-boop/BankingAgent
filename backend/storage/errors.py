@@ -1,9 +1,10 @@
 """Stable, credential-free failures. Never attach driver errors to public results."""
+
 from enum import StrEnum
 
 
 class CommitUnknown(Exception):
-    pg02_commit_unknown=True
+    pg02_commit_unknown = True
 
 
 class Code(StrEnum):
@@ -29,8 +30,13 @@ def controlled_error(error, *, committing=False):
     state = getattr(error, "sqlstate", None)
     if committing and (state is None or str(state).startswith("08")):
         return StorageError(Code.UNKNOWN_COMMIT)
-    code = {"23505": Code.CONFLICT, "23503": Code.INTEGRITY,
-            "23514": Code.INTEGRITY, "23502": Code.INTEGRITY,
-            "22003": Code.INTEGRITY, "42501": Code.PERMISSION,
-            "25P02": Code.ABORTED}.get(state, Code.UNAVAILABLE)
+    code = {
+        "23505": Code.CONFLICT,
+        "23503": Code.INTEGRITY,
+        "23514": Code.INTEGRITY,
+        "23502": Code.INTEGRITY,
+        "22003": Code.INTEGRITY,
+        "42501": Code.PERMISSION,
+        "25P02": Code.ABORTED,
+    }.get(state, Code.UNAVAILABLE)
     return StorageError(code)

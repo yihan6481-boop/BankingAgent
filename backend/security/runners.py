@@ -17,7 +17,6 @@ the Workflow engine, the V2 API and the CLI, so no path can implement its own
 
 from __future__ import annotations
 
-import sqlite3
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -136,19 +135,19 @@ class CancelSubscriptionRunner(ActionRunner):
 
         subscription_id, error = self._resolve(arguments, principal)
         if error:
-            return PrepareOutcome(
-                False, error, error_code="subscription_not_found"
-            )
+            return PrepareOutcome(False, error, error_code="subscription_not_found")
         result = cancel_subscription(subscription_id, principal=principal)
         if result.get("success") is not True:
             return PrepareOutcome(
-                False, result.get("message", "订阅预览失败"),
+                False,
+                result.get("message", "订阅预览失败"),
                 error_code=result.get("error_code") or "subscription_preview_failed",
             )
         data = dict(result.get("data") or {})
         subscription_id = data.get("subscription_id") or subscription_id
         return PrepareOutcome(
-            True, result.get("message", ""),
+            True,
+            result.get("message", ""),
             preview=data,
             arguments={"subscription_id": subscription_id},
             extra={"subscription_id": subscription_id},
@@ -173,12 +172,14 @@ class ReportCardLostRunner(ActionRunner):
         result = report_card_lost(arguments.get("card_id"), principal=principal)
         if result.get("success") is not True:
             return PrepareOutcome(
-                False, result.get("message", "挂失预览失败"),
+                False,
+                result.get("message", "挂失预览失败"),
                 error_code=result.get("error_code") or "card_preview_failed",
             )
         data = dict(result.get("data") or {})
         return PrepareOutcome(
-            True, result.get("message", ""),
+            True,
+            result.get("message", ""),
             preview=data,
             arguments={"card_id": data.get("card_id")},
             extra={"card_id": data.get("card_id")},
@@ -206,17 +207,17 @@ class SetDailyLimitRunner(ActionRunner):
             from wealth_service import strict_wealth_amount_to_cents
 
             new_limit_cents = strict_wealth_amount_to_cents(new_limit)
-        result = set_daily_limit(
-            arguments.get("card_id"), new_limit, principal=principal
-        )
+        result = set_daily_limit(arguments.get("card_id"), new_limit, principal=principal)
         if result.get("success") is not True:
             return PrepareOutcome(
-                False, result.get("message", "限额预览失败"),
+                False,
+                result.get("message", "限额预览失败"),
                 error_code=result.get("error_code") or "limit_preview_failed",
             )
         data = dict(result.get("data") or {})
         return PrepareOutcome(
-            True, result.get("message", ""),
+            True,
+            result.get("message", ""),
             preview=data,
             arguments={
                 "card_id": data.get("card_id"),
@@ -257,14 +258,16 @@ class TransferRunner(ActionRunner):
             # 否则消歧流程无法告知用户可选的编号。
             failure_data = result.get("data")
             return PrepareOutcome(
-                False, result.get("message", "转账预览失败"),
+                False,
+                result.get("message", "转账预览失败"),
                 error_code=result.get("error_code") or "transfer_preview_failed",
                 preview=failure_data if isinstance(failure_data, dict) else None,
                 extra={"preview_data": failure_data},
             )
         data = dict(result.get("data") or {})
         return PrepareOutcome(
-            True, result.get("message", ""),
+            True,
+            result.get("message", ""),
             preview=data,
             arguments={
                 "from_card_id": data.get("from_card_id"),
@@ -318,19 +321,19 @@ class WealthPurchaseRunner(ActionRunner):
         )
         if result.get("success") is not True:
             return PrepareOutcome(
-                False, result.get("message", "理财申购预览失败"),
+                False,
+                result.get("message", "理财申购预览失败"),
                 error_code=result.get("error_code") or "wealth_preview_failed",
             )
         data = dict(result.get("data") or {})
         return PrepareOutcome(
-            True, result.get("message", ""),
+            True,
+            result.get("message", ""),
             preview=data,
             arguments={
                 "product_id": data.get("product_id"),
                 "card_id": data.get("card_id"),
-                "amount_cents": strict_wealth_amount_to_cents(
-                    arguments.get("amount")
-                ),
+                "amount_cents": strict_wealth_amount_to_cents(arguments.get("amount")),
             },
             extra={"amount": data.get("amount")},
         )
@@ -374,18 +377,18 @@ class WealthRedemptionRunner(ActionRunner):
         )
         if result.get("success") is not True:
             return PrepareOutcome(
-                False, result.get("message", "理财赎回预览失败"),
+                False,
+                result.get("message", "理财赎回预览失败"),
                 error_code=result.get("error_code") or "wealth_preview_failed",
             )
         data = dict(result.get("data") or {})
         return PrepareOutcome(
-            True, result.get("message", ""),
+            True,
+            result.get("message", ""),
             preview=data,
             arguments={
                 "holding_id": data.get("holding_id"),
-                "amount_cents": strict_wealth_amount_to_cents(
-                    arguments.get("amount")
-                ),
+                "amount_cents": strict_wealth_amount_to_cents(arguments.get("amount")),
                 "card_id": data.get("card_id"),
                 "product_id": data.get("product_id"),
             },
@@ -455,11 +458,7 @@ class WritePlan:
 
     @property
     def can_execute_with_confirmation(self) -> bool:
-        return (
-            self.permitted
-            and self.preview is not None
-            and not self.requires_strong_auth
-        )
+        return self.permitted and self.preview is not None and not self.requires_strong_auth
 
 
 class ActionPlanner:
@@ -473,9 +472,11 @@ class ActionPlanner:
     ):
         self.config = config or DEFAULT_SECURITY_CONFIG
         from storage.config import pg02_enabled as enabled
+
         if enabled() and policy is None:
             from .service import get_security_services
-            policy=get_security_services().policy
+
+            policy = get_security_services().policy
         self.policy = policy or RiskEngine(self.config)
         # 可选钩子：评测驾驞可用它注入注册表自己的 prepare/confirm（故障注入），
         # 而写入仍然经过同一安全入口。
@@ -488,20 +489,34 @@ class ActionPlanner:
         principal: Principal | None,
         idempotency_key: str | None = None,
     ) -> WritePlan:
-        from storage.config import pg02_enabled as enabled,PG02_SUPPORTED_TOOLS as SUPPORTED_TOOLS
+        from storage.config import pg02_enabled as enabled, PG02_SUPPORTED_TOOLS as SUPPORTED_TOOLS
+
         if enabled() and action not in SUPPORTED_TOOLS:
-            return WritePlan(action, False, None, None, dict(arguments or {}),
-                             message='PG02暂不支持该业务，整条请求未执行', error_code='pg02_unsupported_business')
+            return WritePlan(
+                action,
+                False,
+                None,
+                None,
+                dict(arguments or {}),
+                message="PG02暂不支持该业务，整条请求未执行",
+                error_code="pg02_unsupported_business",
+            )
         runner = get_runner(action)
         if runner is None:
             return WritePlan(
-                action, False, None, None, dict(arguments or {}),
-                message="未知写操作，拒绝执行", error_code="unknown_action",
+                action,
+                False,
+                None,
+                None,
+                dict(arguments or {}),
+                message="未知写操作，拒绝执行",
+                error_code="unknown_action",
             )
         # 只有真正带预览钩子的写工具才走 hook；只读工具继续用 runner。
         outcome = (
             self.plan_hook(action, dict(arguments or {}), principal)
-            if self.plan_hook is not None and action in NEEDS_IDEMPOTENCY_KEY
+            if self.plan_hook is not None
+            and action in NEEDS_IDEMPOTENCY_KEY
             or self.plan_hook is not None
             and action
             in {
@@ -513,7 +528,11 @@ class ActionPlanner:
         )
         if not outcome.success:
             return WritePlan(
-                action, False, None, outcome.preview, dict(outcome.arguments or {}),
+                action,
+                False,
+                None,
+                outcome.preview,
+                dict(outcome.arguments or {}),
                 message=outcome.message,
                 error_code=outcome.error_code or "preview_failed",
                 extra=outcome.extra,
@@ -525,18 +544,19 @@ class ActionPlanner:
             final["idempotency_key"] = idempotency_key or self._new_key(action)
         # 权限决策必须使用**最终执行参数**摘要，确保确认/挑战/授权绑定一致。
         decision_arguments = (
-            runner.final_arguments(final)
-            if action in NEEDS_IDEMPOTENCY_KEY
-            else final
+            runner.final_arguments(final) if action in NEEDS_IDEMPOTENCY_KEY else final
         )
         try:
-            decision = self.policy.evaluate(
-                action, principal, decision_arguments
-            )
+            decision = self.policy.evaluate(action, principal, decision_arguments)
         except PolicyError as error:
             return WritePlan(
-                action, False, None, outcome.preview, final,
-                message=error.message, error_code=error.code,
+                action,
+                False,
+                None,
+                outcome.preview,
+                final,
+                message=error.message,
+                error_code=error.code,
                 idempotency_key=final.get("idempotency_key"),
             )
         return WritePlan(
@@ -567,10 +587,17 @@ class ActionPlanner:
         if runner is None:
             raise ServiceFailure("unknown_action", "未知写操作，拒绝执行")
         from .tool_guard import guarded_tool_call
-        result = guarded_tool_call(action, lambda: runner.execute(dict(arguments), context), read_only=False)
-        if result.get('code') == 'tool_circuit_open':
-            return {'success': False, 'error_code': 'tool_circuit_open',
-                    'message': '依赖暂时不可用，请稍后核实原任务再继续', 'data': result['data']}
+
+        result = guarded_tool_call(
+            action, lambda: runner.execute(dict(arguments), context), read_only=False
+        )
+        if result.get("code") == "tool_circuit_open":
+            return {
+                "success": False,
+                "error_code": "tool_circuit_open",
+                "message": "依赖暂时不可用，请稍后核实原任务再继续",
+                "data": result["data"],
+            }
         return result
 
     @staticmethod

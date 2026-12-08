@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { ApiError, realApi, request } from './api/client'
+import { ApiError, hasSessionCredential, realApi, request } from './api/client'
 import type { Binding, Login, TaskView, UiState } from './integrationTypes'
 import { LoginPanel } from './components/LoginPanel'
 import { SecureActionCard } from './components/SecureActionCard'
@@ -22,7 +22,7 @@ function Results({calls}:{calls:Data[]}) {
 }
 
 export default function R2App(){
-  const [login,setLogin]=useState<Login|null>(()=>saved('r2_login'))
+  const [login,setLogin]=useState<Login|null>(()=>{const session=saved<Login>('r2_login');return session&&hasSessionCredential(session.session_id)?session:null})
   const [cid,setCid]=useState(()=>sessionStorage.getItem('r2_cid')||'')
   const [conv,setConv]=useState<Conversation|null>(null)
   const [ui,setUi]=useState<UiState|null>(null)
@@ -31,7 +31,7 @@ export default function R2App(){
   const [security,setSecurity]=useState(false);const [choices,setChoices]=useState<{id:string;created_at:string}[]>([])
   const pending=useRef<{client_message_id:string;message:string}|null>(saved('r2_pending'))
   const guard=useRef(false)
-  const base=login?`/secure/sessions/${encodeURIComponent(login.session_id)}/dialogues`:''
+  const base=login?`/me/dialogues`:''
   const sync=async(id=cid)=>{
     if(!login||!id)return
     const value=await request<Conversation>(`${base}/${id}`,login.session_id)
@@ -92,7 +92,7 @@ export default function R2App(){
   return <div className="mobile-stage"><main className="mobile-shell"><header className="mobile-app-header"><div className="mobile-brand-text"><strong>Banking Agent · 新对话</strong><small>{login?.principal.display_name||'请登录'} · 卡片、账单与转账</small></div><a className="text-xs" href="/ui/">原入口</a></header>
     {error&&<div role="alert" className="mobile-error">{error}<button onClick={()=>setError('')}>收起</button></div>}
     {!login?<LoginPanel busy={actionBusy} onLogin={doLogin}/>:<div className="mobile-screen mobile-chat-screen">
-      <div className="flex gap-2 p-2 flex-wrap"><button className="secondary" disabled={running} onClick={()=>void make().catch(handleError)}>新对话</button><select aria-label="恢复对话" className="field" value={cid} disabled={running} onChange={e=>select(e.target.value)}><option value="">选择近期对话</option>{choices.map(c=><option key={c.id} value={c.id}>{new Date(c.created_at).toLocaleString('zh-CN')}</option>)}</select><button className="secondary" onClick={()=>{setSecurity(!security)}}>安全验证</button><button className="secondary" onClick={()=>void realApi.logout(login.session_id).catch(handleError).finally(()=>{setLogin(null);sessionStorage.removeItem('r2_login')})}>退出</button></div>
+      <div className="flex gap-2 p-2 flex-wrap"><button className="secondary" disabled={running} onClick={()=>void make().catch(handleError)}>新对话</button><select aria-label="恢复对话" className="field" value={cid} disabled={running} onChange={e=>select(e.target.value)}><option value="">选择近期对话</option>{choices.map(c=><option key={c.id} value={c.id}>{new Date(c.created_at).toLocaleString('zh-CN')}</option>)}</select><button className="secondary" onClick={()=>{setSecurity(!security)}}>安全验证</button><button className="secondary" onClick={()=>void realApi.logout(login.session_id).then(()=>{setLogin(null);sessionStorage.removeItem('r2_login')}).catch(handleError)}>退出</button></div>
       <section aria-label="新对话消息" className="space-y-3 p-3" aria-live="polite">
         {!conv?.turns.length&&<p className="text-slate-500">可以直接聊天，查询余额、银行账单，或告诉我转账目标。资金操作在独立确认卡中完成。</p>}
         {conv?.turns.map(t=><article key={t.id} className="space-y-2"><p className="rounded-xl p-3 bg-webank-50 whitespace-pre-wrap" data-role="user">{t.message}</p>{t.answer&&<p className="rounded-xl p-3 bg-white whitespace-pre-wrap" data-role="assistant">{t.answer}</p>}{t.status==='running'&&<p role="status">{t.progress}…</p>}<Results calls={t.calls}/>{t.error_code&&<p className="text-amber-700 text-xs">本轮未完成；下方状态与已完成结果仍有效。</p>}</article>)}

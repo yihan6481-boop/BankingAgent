@@ -1,3 +1,4 @@
+import {authHeaders} from './client'
 /**
  * Client for the payment-1.0 pipeline (A line).
  *
@@ -216,8 +217,8 @@ export type LinkResult = {
   replayed: boolean
 }
 
-const secure = (sid: string) => `/secure/sessions/${encodeURIComponent(sid)}`
-const docs = (sid: string) => `${secure(sid)}/payment-documents`
+const me = '/me'
+const docs = `${me}/payment-documents`
 export const CLIENT_REQUEST_ID = /^[A-Za-z0-9_-]{8,100}$/
 export const clientRequestId = () => `ui-${crypto.randomUUID()}`
 function unwrap<T>(value: unknown): T {
@@ -238,15 +239,15 @@ function apiError(value: unknown, status: number): ApiError {
 
 export const payments = {
   clientRequestId,
-  list: async (sid: string) => unwrap<{ documents: Pick<PaymentDocument, 'document_id' | 'revision' | 'state' | 'kind' | 'created_at' | 'updated_at'>[]; has_more: boolean }>(await request(`${docs(sid)}`, sid)),
-  get: async (sid: string, id: string) => unwrap<PaymentDocument>(await request(`${docs(sid)}/${encodeURIComponent(id)}`, sid)),
+  list: async (sid: string) => unwrap<{ documents: Pick<PaymentDocument, 'document_id' | 'revision' | 'state' | 'kind' | 'created_at' | 'updated_at'>[]; has_more: boolean }>(await request(`${docs}`, sid)),
+  get: async (sid: string, id: string) => unwrap<PaymentDocument>(await request(`${docs}/${encodeURIComponent(id)}`, sid)),
   async create(sid: string, file: File, requestId = clientRequestId()) {
     if (!CLIENT_REQUEST_ID.test(requestId)) throw new ApiError('invalid_client_request_id', '请求标识不合法，请刷新后重试。')
     const base = (import.meta.env.VITE_API_BASE || '/api').replace(/\/$/, '')
-    const response = await fetch(`${base}${docs(sid)}?client_request_id=${encodeURIComponent(requestId)}`, {
+    const response = await fetch(`${base}${docs}?client_request_id=${encodeURIComponent(requestId)}`, {
       method: 'POST', cache: 'no-store',
       // Contract: raw JPEG/PNG bytes with application/octet-stream.
-      headers: { 'Content-Type': 'application/octet-stream', Authorization: `Bearer ${sid}` },
+      headers: { 'Content-Type': 'application/octet-stream', ...authHeaders(sid) },
       body: file,
     })
     let value: unknown
@@ -254,26 +255,26 @@ export const payments = {
     if (!response.ok) throw apiError(value, response.status)
     return unwrap<PaymentDocument>(value)
   },
-  contacts: async (sid: string) => unwrap<{ contacts: Contact[]; truncated: boolean }>(await request(`${secure(sid)}/contacts`, sid)),
+  contacts: async (sid: string) => unwrap<{ contacts: Contact[]; truncated: boolean }>(await request(`${me}/contacts`, sid)),
   createContact: async (sid: string, input: ContactCreateInput, requestId = clientRequestId()) =>
-    unwrap<{ contact: Contact; replayed: boolean }>(await request(`${secure(sid)}/contacts`, sid, 'POST', {
+    unwrap<{ contact: Contact; replayed: boolean }>(await request(`${me}/contacts`, sid, 'POST', {
       client_request_id: requestId, recipient_id: input.recipient_id,
       display_name: input.display_name ?? null, phone: input.phone ?? null,
     })),
   updateContact: async (sid: string, contactId: string, input: ContactUpdateInput, requestId = clientRequestId()) =>
-    unwrap<{ contact: Contact; replayed: boolean }>(await request(`${secure(sid)}/contacts/${encodeURIComponent(contactId)}`, sid, 'PATCH', {
+    unwrap<{ contact: Contact; replayed: boolean }>(await request(`${me}/contacts/${encodeURIComponent(contactId)}`, sid, 'PATCH', {
       client_request_id: requestId, revision: input.revision,
       display_name: input.display_name ?? null, phone: input.phone ?? null, archive: !!input.archive,
     })),
   contact: async (sid: string, contactId: string) =>
-    unwrap<{ contact: Contact }>(await request(`${secure(sid)}/contacts/${encodeURIComponent(contactId)}`, sid)),
+    unwrap<{ contact: Contact }>(await request(`${me}/contacts/${encodeURIComponent(contactId)}`, sid)),
   extract: async (sid: string, doc: Pick<PaymentDocument, 'document_id' | 'revision'>, requestId = clientRequestId()) =>
-    unwrap<PaymentDocument>(await request(`${docs(sid)}/${encodeURIComponent(doc.document_id)}/extract`, sid, 'POST', { client_request_id: requestId, revision: doc.revision })),
+    unwrap<PaymentDocument>(await request(`${docs}/${encodeURIComponent(doc.document_id)}/extract`, sid, 'POST', { client_request_id: requestId, revision: doc.revision })),
   review: async (sid: string, doc: PaymentDocument, input: {
     kind?: PaymentNoticeKind; fields: Extraction; selected_item_ids: string[]; selected_payee_index: number | null
     user_notes?: string | null; user_confirmed_own_bill?: boolean
   }, requestId = clientRequestId()) =>
-    unwrap<PaymentDocument>(await request(`${docs(sid)}/${encodeURIComponent(doc.document_id)}/review`, sid, 'PUT', {
+    unwrap<PaymentDocument>(await request(`${docs}/${encodeURIComponent(doc.document_id)}/review`, sid, 'PUT', {
       client_request_id: requestId, revision: doc.revision, digest: doc.digest,
       kind: input.kind ?? doc.kind, fields: input.fields,
       selected_item_ids: input.selected_item_ids, selected_payee_index: input.selected_payee_index,
@@ -281,38 +282,38 @@ export const payments = {
     })),
   async image(sid: string, id: string) {
     const base = (import.meta.env.VITE_API_BASE || '/api').replace(/\/$/, '')
-    const response = await fetch(`${base}${docs(sid)}/${encodeURIComponent(id)}/image`, { cache: 'no-store', headers: { Authorization: `Bearer ${sid}` } })
+    const response = await fetch(`${base}${docs}/${encodeURIComponent(id)}/image`, { cache: 'no-store', headers: { ...authHeaders(sid) } })
     if (!response.ok) throw new ApiError('document_image_failed', '单据原图读取失败，请重新登录或重新打开。', response.status)
     return response.blob()
   },
   resolve: async (sid: string, selector: RecipientSelector, requestId = clientRequestId()) =>
-    resolutionOf(await request(`${secure(sid)}/recipient-resolutions`, sid, 'POST', { client_request_id: requestId, selector })),
+    resolutionOf(await request(`${me}/recipient-resolutions`, sid, 'POST', { client_request_id: requestId, selector })),
   getResolution: async (sid: string, id: string) =>
-    resolutionOf(await request(`${secure(sid)}/recipient-resolutions/${encodeURIComponent(id)}`, sid)),
+    resolutionOf(await request(`${me}/recipient-resolutions/${encodeURIComponent(id)}`, sid)),
   selectCandidate: async (sid: string, resolution: RecipientResolution, candidateId: string, requestId = clientRequestId()) =>
-    resolutionOf(await request(`${secure(sid)}/recipient-resolutions/${encodeURIComponent(resolution.resolution_id)}/select`, sid, 'POST', {
+    resolutionOf(await request(`${me}/recipient-resolutions/${encodeURIComponent(resolution.resolution_id)}/select`, sid, 'POST', {
       client_request_id: requestId, revision: resolution.revision, candidate_id: candidateId,
     })),
   prepare: async (sid: string, doc: Pick<PaymentDocument, 'document_id' | 'revision' | 'digest'>, input: {
     item_ids: string[]; recipient_resolution_id: string; from_card_id: number; remark?: string | null
   }, requestId = clientRequestId()) =>
-    unwrap<PreparePaymentResult>(await request(`${docs(sid)}/${encodeURIComponent(doc.document_id)}/prepare-payment`, sid, 'POST', {
+    unwrap<PreparePaymentResult>(await request(`${docs}/${encodeURIComponent(doc.document_id)}/prepare-payment`, sid, 'POST', {
       client_request_id: requestId, revision: doc.revision, digest: doc.digest,
       item_ids: input.item_ids, recipient_resolution_id: input.recipient_resolution_id,
       from_card_id: input.from_card_id, remark: input.remark ?? null,
     })),
   readPreparation: async (sid: string, preparationId: string) =>
-    unwrap<{ preparation: PaymentPreparation }>(await request(`${secure(sid)}/payment-preparations/${encodeURIComponent(preparationId)}`, sid)),
+    unwrap<{ preparation: PaymentPreparation }>(await request(`${me}/payment-preparations/${encodeURIComponent(preparationId)}`, sid)),
   reconcile: async (sid: string, doc: PaymentDocument, scope: { start: string; end_exclusive: string }, requestId = clientRequestId()) =>
-    unwrap<ReconcileResult>(await request(`${docs(sid)}/${encodeURIComponent(doc.document_id)}/reconcile`, sid, 'POST', {
+    unwrap<ReconcileResult>(await request(`${docs}/${encodeURIComponent(doc.document_id)}/reconcile`, sid, 'POST', {
       client_request_id: requestId, revision: doc.revision, digest: doc.digest,
       start: scope.start, end_exclusive: scope.end_exclusive,
     })),
   link: async (sid: string, doc: PaymentDocument, run: ReconciliationRun, transactionId: number, requestId = clientRequestId()) =>
-    unwrap<LinkResult>(await request(`${docs(sid)}/${encodeURIComponent(doc.document_id)}/transaction-link`, sid, 'POST', {
+    unwrap<LinkResult>(await request(`${docs}/${encodeURIComponent(doc.document_id)}/transaction-link`, sid, 'POST', {
       client_request_id: requestId, revision: doc.revision, digest: doc.digest,
       reconciliation_id: run.reconciliation_id, reconciliation_revision: run.revision, transaction_id: transactionId,
     })),
   delete: async (sid: string, doc: PaymentDocument) =>
-    unwrap<{ document_id: string; deleted: boolean }>(await request(`${docs(sid)}/${encodeURIComponent(doc.document_id)}?revision=${doc.revision}`, sid, 'DELETE')),
+    unwrap<{ document_id: string; deleted: boolean }>(await request(`${docs}/${encodeURIComponent(doc.document_id)}?revision=${doc.revision}`, sid, 'DELETE')),
 }

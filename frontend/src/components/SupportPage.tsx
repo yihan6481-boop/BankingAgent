@@ -8,7 +8,7 @@ export function SupportPage({sid,onTasks,onResume,active=true}:{sid:string;onTas
  const [view,setView]=useState<Support|null>(null),[draft,setDraft]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false)
  const feed=useRef<HTMLDivElement>(null),pending=useRef<{text:string;client_id:string;case_id:string}|null>(null),nearBottom=useRef(true),identity=useRef(sid),generation=useRef(0)
  identity.current=sid
- const base=`/secure/sessions/${encodeURIComponent(sid)}/mobile/support`
+ const base=`/me/mobile/support`
  const load=async()=>{const turn=generation.current;const v=await request<Support>(base+'/chat',sid);if(identity.current===sid&&turn===generation.current){setView(v);setError('')}}
  const reconnect=async()=>{try{if(!view?.case_id)await request(base+'/request',sid,'POST',{});await load()}catch(e){if(identity.current===sid)setError(e instanceof Error?e.message:'客服通道暂不可达')}}
  useEffect(()=>{setDraft('');setView(null);setError('');setBusy(false);pending.current=null;nearBottom.current=true},[sid])

@@ -42,8 +42,10 @@ def load(path):
             if d['role']!=role or not isinstance(d['host'],str) or not d['host'] or type(d['port']) is not int or not 1<=d['port']<=65535:fail('database_configuration_invalid')
             if c['layout']=='compose' and d['host'] in {'127.0.0.1','localhost','::1'}:fail('container_loopback_database_forbidden')
             external_file(d['passfile'])
-        for k in ['totp_key','payment_key','spool_key','seat_credentials','model_environment','memory_fence','budget_config','restore_identity']:
+        for k in ['totp_key','payment_key','spool_key','model_environment','memory_fence','budget_config','restore_identity']:
             external_file(c['files'][k])
+        if c['files'].get('seat_credentials'):
+            external_file(c['files']['seat_credentials'])
         if len(Path(c['files']['payment_key']).read_bytes().strip())<32:fail('payment_key_invalid')
         for k in ['state_dir','mobile_state_dir']:
             p=Path(c[k])
@@ -91,17 +93,18 @@ def install(c):
     # No legacy .env loader, first-run key creator, candidate helper or seed.
     files=c['files'];models=environment_file(files['model_environment'])
     for k in list(os.environ):
-        if k.startswith(('BA_','BA07_','BA091_','LLM_','VISION_','R4_')):os.environ.pop(k,None)
+        if k != 'BA_INTERNAL_TOKEN' and k.startswith(('BA_','BA07_','BA091_','LLM_','VISION_','R4_')):os.environ.pop(k,None)
     os.environ.update({k:v for k,v in models.items() if k.startswith(('LLM_','VISION_','R4_'))})
     from psycopg.conninfo import make_conninfo
     d=c['database']
     os.environ.update(BA_STORAGE_BACKEND='postgres',BA_PG_DSN=make_conninfo(host=d['host'],port=d['port'],dbname=d['name'],user=d['role'],passfile=d['passfile']),
         BA091_AUTH_MODE='secure',BA091_LLM_ACCESS='configured',BA_LLM_DISABLED='0',BA_CANDIDATE_MODE='experience',
-        BA_R2_CONTEXT_BYTES='96000',BA_VISION_ENABLED='1',BA_VISION_USE_RUNTIME_BUDGET='1',BA_R4_ENABLED='1',
+        BA_R2_CONTEXT_BYTES='96000',BA_VISION_ENABLED='1',BA_VISION_USE_RUNTIME_BUDGET='1',BA_ENABLE_RECALL='1',
+        BA_ENABLE_ASSISTANCE='1',BA_ENABLE_VOICE='1',BA_ENABLE_BILLVISION='1',
         BA_DEPLOYMENT_MODE='demo',BA_SMS_PROVIDER='mock',BA_PAYMENT_AUTH_ENABLED='1',
         BA091_TOTP_MASTER_KEY_FILE=files['totp_key'],BA_PAYMENT_AUTH_KEY_FILE=files['payment_key'],
         BA_MOBILE_STATE_DIR=c['mobile_state_dir'],BA_DEMO_SMS_DIR=str(Path(c['mobile_state_dir'])/'sms'),
-        BA_SUPPORT_CREDENTIAL_FILE=files['seat_credentials'],BA_LLM_BUDGET_CONFIG=files['budget_config'],
+        BA_SUPPORT_CREDENTIAL_FILE=files.get('seat_credentials') or '',BA_LLM_BUDGET_CONFIG=files['budget_config'],
         BA_R4_SERVICE_CONFIG=files['memory_client'],BA_R4_RECOVERY_FENCE=files['memory_fence'],
         BA07_CORS_ALLOW_ORIGINS=c['bank_origin'])
     return models

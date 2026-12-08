@@ -80,8 +80,7 @@ def _persisted_secret(config: SecurityConfig) -> bytes:
     try:
         with read_connection() as connection:
             row = connection.execute(
-                "SELECT setting_value FROM security_settings "
-                "WHERE setting_key = 'auth_secret'"
+                "SELECT setting_value FROM security_settings WHERE setting_key = 'auth_secret'"
             ).fetchone()
         if row is not None and row["setting_value"]:
             _PROCESS_SECRET = bytes.fromhex(row["setting_value"])
@@ -89,9 +88,9 @@ def _persisted_secret(config: SecurityConfig) -> bytes:
         value = secrets.token_bytes(config.otp_secret_bytes).hex()
         with write_transaction() as connection:
             connection.execute(
-                "INSERT OR IGNORE INTO security_settings "
+                "INSERT INTO security_settings "
                 "(setting_key, setting_value, updated_at) VALUES "
-                "('auth_secret', ?, ?)",
+                "('auth_secret', %s, %s) ON CONFLICT DO NOTHING",
                 (value, _now_iso()),
             )
         _PROCESS_SECRET = bytes.fromhex(value)
@@ -161,8 +160,9 @@ class MockOTPProvider(StrongAuthProvider):
 class StrongAuthService:
     """Challenge lifecycle: create, deliver, verify, resend, cancel."""
 
-    def __init__(self, config: SecurityConfig | None = None, provider=None,
-                 now_provider=None, inbox=None):
+    def __init__(
+        self, config: SecurityConfig | None = None, provider=None, now_provider=None, inbox=None
+    ):
         from .identity import _utcnow
 
         self.config = config or DEFAULT_SECURITY_CONFIG
@@ -182,11 +182,9 @@ class StrongAuthService:
     # ------------------------------------------------------------ derivation
     def _verification_value(self, selector_hex: str) -> str:
         secret = _server_auth_secret(self.config)
-        digest = hmac.new(
-            secret, bytes.fromhex(selector_hex), hashlib.sha256
-        ).hexdigest()
+        digest = hmac.new(secret, bytes.fromhex(selector_hex), hashlib.sha256).hexdigest()
         length = self.config.otp_length
-        modulus = 10 ** length
+        modulus = 10**length
         value = int(digest, 16) % modulus
         return str(value).zfill(length)
 
@@ -214,9 +212,7 @@ class StrongAuthService:
         selector_hex = secrets.token_bytes(8).hex()
         code = self._verification_value(selector_hex)
         expires_at = now + timedelta(seconds=self.config.challenge_ttl_seconds)
-        resend_at = now + timedelta(
-            seconds=self.config.otp_resend_cooldown_seconds
-        )
+        resend_at = now + timedelta(seconds=self.config.otp_resend_cooldown_seconds)
         with write_transaction() as connection:
             connection.execute(
                 """
@@ -226,8 +222,8 @@ class StrongAuthService:
                     status, attempt_count, max_attempts, code_derivation,
                     code_hint, created_at, expires_at, resend_available_at,
                     decision_id
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?,
-                          ?, ?, ?, ?)
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'pending', 0, %s, %s, %s,
+                          %s, %s, %s, %s)
                 """,
                 (
                     challenge_id,
@@ -263,16 +259,14 @@ class StrongAuthService:
             masked_delivery_hint=self.provider.delivery_hint(principal),
             reason_codes=["simulated_strong_auth"],
         )
-        self.provider.deliver(
-            principal, session_id, challenge_id, code, expires_at, action
-        )
+        self.provider.deliver(principal, session_id, challenge_id, code, expires_at, action)
         return view, code
 
     # ----------------------------------------------------------------- read
     def _row(self, challenge_id):
         with read_connection() as connection:
             return connection.execute(
-                "SELECT * FROM security_challenges WHERE challenge_id = ?",
+                "SELECT * FROM security_challenges WHERE challenge_id = %s",
                 (challenge_id,),
             ).fetchone()
 
@@ -289,9 +283,7 @@ class StrongAuthService:
         unlock_at = self._strong_auth_lock_until(row["user_id"])
         if status == "pending" and expires_at <= now:
             status = "expired"
-        attempts_remaining = max(
-            int(row["max_attempts"]) - int(row["attempt_count"]), 0
-        )
+        attempts_remaining = max(int(row["max_attempts"]) - int(row["attempt_count"]), 0)
         return ChallengePublicView(
             challenge_id=row["challenge_id"],
             action=row["action"],
@@ -342,9 +334,7 @@ class StrongAuthService:
         restrictions = SecurityRestrictions(self.config, now_provider=self.now_provider)
         lock = restrictions.strong_auth_lock(principal)
         if lock is not None and lock.active:
-            raise StrongAuthError(
-                "strong_auth_locked", "强验证已暂时锁定，请稍后重试"
-            )
+            raise StrongAuthError("strong_auth_locked", "强验证已暂时锁定，请稍后重试")
 
         now = self._now()
         # 失败计数、挑战状态失效与尝试次数必须在**提交之后**再抛错，
@@ -353,7 +343,7 @@ class StrongAuthService:
         result_view: ChallengePublicView | None = None
         with write_transaction() as connection:
             row = connection.execute(
-                "SELECT * FROM security_challenges WHERE challenge_id = ?",
+                "SELECT * FROM security_challenges WHERE challenge_id = %s",
                 (challenge_id,),
             ).fetchone()
             if row is None:
@@ -373,48 +363,33 @@ class StrongAuthService:
                 )
             elif row["status"] != "pending":
                 if row["status"] == "expired":
-                    pending_error = StrongAuthError(
-                        "challenge_expired", "验证挑战已过期"
-                    )
+                    pending_error = StrongAuthError("challenge_expired", "验证挑战已过期")
                 elif row["status"] in {"consumed", "verified"}:
-                    pending_error = StrongAuthError(
-                        "challenge_already_used", "该验证挑战已被使用"
-                    )
+                    pending_error = StrongAuthError("challenge_already_used", "该验证挑战已被使用")
                 elif row["status"] == "cancelled":
-                    pending_error = StrongAuthError(
-                        "challenge_cancelled", "验证挑战已取消"
-                    )
+                    pending_error = StrongAuthError("challenge_cancelled", "验证挑战已取消")
                 else:
-                    pending_error = StrongAuthError(
-                        "challenge_failed", "验证挑战已失效"
-                    )
+                    pending_error = StrongAuthError("challenge_failed", "验证挑战已失效")
             else:
                 expires_at = datetime.fromisoformat(row["expires_at"])
                 if expires_at <= now:
                     connection.execute(
-                        "UPDATE security_challenges SET status = 'expired' "
-                        "WHERE challenge_id = ?",
+                        "UPDATE security_challenges SET status = 'expired' WHERE challenge_id = %s",
                         (challenge_id,),
                     )
-                    pending_error = StrongAuthError(
-                        "challenge_expired", "验证挑战已过期"
-                    )
+                    pending_error = StrongAuthError("challenge_expired", "验证挑战已过期")
                 else:
                     expected = self._verification_value(row["code_derivation"])
                     if not hmac.compare_digest(expected, normalized):
                         attempts = int(row["attempt_count"]) + 1
                         max_attempts = int(row["max_attempts"])
-                        new_status = (
-                            "failed" if attempts >= max_attempts else "pending"
-                        )
+                        new_status = "failed" if attempts >= max_attempts else "pending"
                         connection.execute(
-                            "UPDATE security_challenges SET attempt_count = ?, "
-                            "status = ? WHERE challenge_id = ?",
+                            "UPDATE security_challenges SET attempt_count = %s, "
+                            "status = %s WHERE challenge_id = %s",
                             (attempts, new_status, challenge_id),
                         )
-                        restrictions.record_strong_auth_failure(
-                            principal, connection=connection
-                        )
+                        restrictions.record_strong_auth_failure(principal, connection=connection)
                         result_view = ChallengePublicView(
                             challenge_id=challenge_id,
                             action=row["action"],
@@ -436,21 +411,18 @@ class StrongAuthService:
                         else:
                             pending_error = StrongAuthError(
                                 "invalid_code",
-                                f"验证码不正确，剩余尝试次数 "
-                                f"{max(max_attempts - attempts, 0)}",
+                                f"验证码不正确，剩余尝试次数 {max(max_attempts - attempts, 0)}",
                                 result_view,
                             )
                     else:
                         connection.execute(
                             "UPDATE security_challenges SET status = 'verified', "
-                            "verified_at = ? WHERE challenge_id = ?",
+                            "verified_at = %s WHERE challenge_id = %s",
                             (now.isoformat(), challenge_id),
                         )
-                        restrictions.clear_strong_auth_failures(
-                            principal, connection=connection
-                        )
+                        restrictions.clear_strong_auth_failures(principal, connection=connection)
                         fresh = connection.execute(
-                            "SELECT * FROM security_challenges WHERE challenge_id = ?",
+                            "SELECT * FROM security_challenges WHERE challenge_id = %s",
                             (challenge_id,),
                         ).fetchone()
                         result_view = self._view_from_row(fresh)
@@ -463,34 +435,32 @@ class StrongAuthService:
     def _invalidate(self, connection, row, reason, now):
         connection.execute(
             "UPDATE security_challenges SET status = 'cancelled', "
-            "cancelled_at = ? WHERE challenge_id = ?",
+            "cancelled_at = %s WHERE challenge_id = %s",
             (now.isoformat(), row["challenge_id"]),
         )
 
     # --------------------------------------------------------------- resend
-    def resend(self, principal: Principal, session_id: str, challenge_id: str
-               ) -> tuple[ChallengePublicView, str]:
+    def resend(
+        self, principal: Principal, session_id: str, challenge_id: str
+    ) -> tuple[ChallengePublicView, str]:
         """Issue a new code for the same action without resetting failures."""
         now = self._now()
         with write_transaction() as connection:
             row = connection.execute(
-                "SELECT * FROM security_challenges WHERE challenge_id = ?",
+                "SELECT * FROM security_challenges WHERE challenge_id = %s",
                 (challenge_id,),
             ).fetchone()
             if row is None or row["principal_id"] != principal.principal_id:
                 raise StrongAuthError("challenge_not_found", "验证挑战不存在")
             if row["session_id"] != session_id:
-                raise StrongAuthError(
-                    "challenge_session_mismatch", "该验证挑战不属于当前会话"
-                )
+                raise StrongAuthError("challenge_session_mismatch", "该验证挑战不属于当前会话")
             if row["status"] != "pending":
                 raise StrongAuthError(
                     "challenge_not_pending", "该验证挑战已结束，不能重新发送验证码"
                 )
             if datetime.fromisoformat(row["expires_at"]) <= now:
                 connection.execute(
-                    "UPDATE security_challenges SET status = 'expired' "
-                    "WHERE challenge_id = ?",
+                    "UPDATE security_challenges SET status = 'expired' WHERE challenge_id = %s",
                     (challenge_id,),
                 )
                 raise StrongAuthError("challenge_expired", "验证挑战已过期")
@@ -500,22 +470,18 @@ class StrongAuthService:
                 else now
             )
             if resend_at > now:
-                raise StrongAuthError(
-                    "resend_too_soon", "重新发送验证码过于频繁，请稍后重试"
-                )
+                raise StrongAuthError("resend_too_soon", "重新发送验证码过于频繁，请稍后重试")
             # 老码失效：换 selector 即换码，但失败计数保持不变。
             new_selector = secrets.token_bytes(8).hex()
             code = self._verification_value(new_selector)
-            next_resend = now + timedelta(
-                seconds=self.config.otp_resend_cooldown_seconds
-            )
+            next_resend = now + timedelta(seconds=self.config.otp_resend_cooldown_seconds)
             connection.execute(
-                "UPDATE security_challenges SET code_derivation = ?, "
-                "resend_available_at = ? WHERE challenge_id = ?",
+                "UPDATE security_challenges SET code_derivation = %s, "
+                "resend_available_at = %s WHERE challenge_id = %s",
                 (new_selector, next_resend.isoformat(), challenge_id),
             )
             fresh = connection.execute(
-                "SELECT * FROM security_challenges WHERE challenge_id = ?",
+                "SELECT * FROM security_challenges WHERE challenge_id = %s",
                 (challenge_id,),
             ).fetchone()
         view = self._view_from_row(fresh)
@@ -534,32 +500,36 @@ class StrongAuthService:
         now = self._now()
         with write_transaction() as connection:
             row = connection.execute(
-                "SELECT * FROM security_challenges WHERE challenge_id = ?",
+                "SELECT * FROM security_challenges WHERE challenge_id = %s",
                 (challenge_id,),
             ).fetchone()
             if row is None or row["principal_id"] != principal.principal_id:
                 raise StrongAuthError("challenge_not_found", "验证挑战不存在")
             if row["session_id"] != session_id:
-                raise StrongAuthError(
-                    "challenge_session_mismatch", "该验证挑战不属于当前会话"
-                )
+                raise StrongAuthError("challenge_session_mismatch", "该验证挑战不属于当前会话")
             if row["status"] in {"consumed", "cancelled", "expired", "failed"}:
                 return self._view_from_row(row)
             connection.execute(
                 "UPDATE security_challenges SET status = 'cancelled', "
-                "cancelled_at = ? WHERE challenge_id = ?",
+                "cancelled_at = %s WHERE challenge_id = %s",
                 (now.isoformat(), challenge_id),
             )
             fresh = connection.execute(
-                "SELECT * FROM security_challenges WHERE challenge_id = ?",
+                "SELECT * FROM security_challenges WHERE challenge_id = %s",
                 (challenge_id,),
             ).fetchone()
         return self._view_from_row(fresh)
 
     # ------------------------------------------------------------ consume
     def consume_verified_challenge(
-        self, connection, principal: Principal, session_id: str, challenge_id: str,
-        action: str, action_digest: str, now: datetime,
+        self,
+        connection,
+        principal: Principal,
+        session_id: str,
+        challenge_id: str,
+        action: str,
+        action_digest: str,
+        now: datetime,
     ):
         """Atomically consume a verified challenge inside the caller's write tx.
 
@@ -568,35 +538,30 @@ class StrongAuthService:
         bound to a different action digest, or has already been consumed.
         """
         row = connection.execute(
-            "SELECT * FROM security_challenges WHERE challenge_id = ?",
+            "SELECT * FROM security_challenges WHERE challenge_id = %s",
             (challenge_id,),
         ).fetchone()
         if row is None or row["principal_id"] != principal.principal_id:
             raise StrongAuthError("challenge_not_found", "验证挑战不存在")
         if row["session_id"] != session_id:
-            raise StrongAuthError(
-                "challenge_session_mismatch", "该验证挑战不属于当前会话"
-            )
+            raise StrongAuthError("challenge_session_mismatch", "该验证挑战不属于当前会话")
         if row["action"] != action:
             raise StrongAuthError("challenge_action_mismatch", "验证挑战绑定的操作不一致")
         if row["action_digest"] != action_digest:
-            raise StrongAuthError(
-                "challenge_parameter_changed", "操作参数已变化，原验证挑战失效"
-            )
+            raise StrongAuthError("challenge_parameter_changed", "操作参数已变化，原验证挑战失效")
         if row["status"] != "verified":
             if row["status"] == "consumed":
                 raise StrongAuthError("challenge_already_used", "该验证挑战已被使用")
             raise StrongAuthError("challenge_not_verified", "验证挑战尚未通过校验")
         if datetime.fromisoformat(row["expires_at"]) <= now:
             connection.execute(
-                "UPDATE security_challenges SET status = 'expired' "
-                "WHERE challenge_id = ?",
+                "UPDATE security_challenges SET status = 'expired' WHERE challenge_id = %s",
                 (challenge_id,),
             )
             raise StrongAuthError("challenge_expired", "验证挑战已过期")
         connection.execute(
-            "UPDATE security_challenges SET status = 'consumed', consumed_at = ? "
-            "WHERE challenge_id = ? AND status = 'verified'",
+            "UPDATE security_challenges SET status = 'consumed', consumed_at = %s "
+            "WHERE challenge_id = %s AND status = 'verified'",
             (now.isoformat(), challenge_id),
         )
         return datetime.fromisoformat(row["verified_at"]) if row["verified_at"] else now

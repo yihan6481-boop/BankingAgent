@@ -26,9 +26,9 @@ Operation               Level and requirement
 """
 
 from __future__ import annotations
+from storage.errors import StorageError
 
 import secrets
-import sqlite3
 from datetime import datetime, timedelta
 
 from database import get_connection
@@ -73,8 +73,7 @@ def business_date(now: datetime) -> str:
 class ActionPolicy:
     """Static policy fragment for one action."""
 
-    __slots__ = ("action", "base_level", "requires_confirmation",
-                 "requires_strong_auth", "inspect")
+    __slots__ = ("action", "base_level", "requires_confirmation", "requires_strong_auth", "inspect")
 
     def __init__(
         self,
@@ -92,60 +91,40 @@ class ActionPolicy:
 
 
 ACTION_POLICIES: dict[str, ActionPolicy] = {
-    'query_data': ActionPolicy('query_data', 'green', False, False),
-    'query_uploaded_bills': ActionPolicy('query_uploaded_bills', 'green', False, False),
+    "query_data": ActionPolicy("query_data", "green", False, False),
+    "query_uploaded_bills": ActionPolicy("query_uploaded_bills", "green", False, False),
     "query_financial_records": ActionPolicy("query_financial_records", "green", False, False),
     # V0.8.3 explicit ordinary analysis actions; no write policy changes.
-    "get_monthly_cash_flow_report": ActionPolicy("get_monthly_cash_flow_report", "green", False, False),
-    "get_annual_cash_flow_report": ActionPolicy("get_annual_cash_flow_report", "green", False, False),
+    "get_monthly_cash_flow_report": ActionPolicy(
+        "get_monthly_cash_flow_report", "green", False, False
+    ),
+    "get_annual_cash_flow_report": ActionPolicy(
+        "get_annual_cash_flow_report", "green", False, False
+    ),
     "get_expense_clues": ActionPolicy("get_expense_clues", "green", False, False),
     "compare_wealth_products": ActionPolicy("compare_wealth_products", "green", False, False),
     "explain_wealth_suitability": ActionPolicy("explain_wealth_suitability", "green", False, False),
     # ---- green ordinary queries ----
     "query": ActionPolicy("query", "green", False, False),
     "get_cards": ActionPolicy("get_cards", "green", False, False),
-    "get_monthly_spending": ActionPolicy(
-        "get_monthly_spending", "green", False, False
-    ),
-    "get_category_spending": ActionPolicy(
-        "get_category_spending", "green", False, False
-    ),
-    "get_transactions_by_month": ActionPolicy(
-        "get_transactions_by_month", "green", False, False
-    ),
-    "get_transfer_recipients": ActionPolicy(
-        "get_transfer_recipients", "green", False, False
-    ),
+    "get_monthly_spending": ActionPolicy("get_monthly_spending", "green", False, False),
+    "get_category_spending": ActionPolicy("get_category_spending", "green", False, False),
+    "get_transactions_by_month": ActionPolicy("get_transactions_by_month", "green", False, False),
+    "get_transfer_recipients": ActionPolicy("get_transfer_recipients", "green", False, False),
     "get_risk_profile": ActionPolicy("get_risk_profile", "green", False, False),
-    "get_wealth_products": ActionPolicy(
-        "get_wealth_products", "green", False, False
-    ),
-    "get_wealth_holdings": ActionPolicy(
-        "get_wealth_holdings", "green", False, False
-    ),
+    "get_wealth_products": ActionPolicy("get_wealth_products", "green", False, False),
+    "get_wealth_holdings": ActionPolicy("get_wealth_holdings", "green", False, False),
     # ---- 赛题例外：只读不等于 green ----
-    "get_active_subscriptions": ActionPolicy(
-        "get_active_subscriptions", "yellow", True, False
-    ),
+    "get_active_subscriptions": ActionPolicy("get_active_subscriptions", "yellow", True, False),
     "get_monthly_subscription_cost": ActionPolicy(
         "get_monthly_subscription_cost", "yellow", True, False
     ),
     # ---- writes ----
-    "cancel_subscription": ActionPolicy(
-        "cancel_subscription", "yellow", True, False
-    ),
-    "report_card_lost": ActionPolicy(
-        "report_card_lost", "red", True, True
-    ),
-    "set_daily_limit": ActionPolicy(
-        "set_daily_limit", "yellow", True, False, inspect=True
-    ),
-    "transfer_money": ActionPolicy(
-        "transfer_money", "yellow", True, False, inspect=True
-    ),
-    "buy_wealth_product": ActionPolicy(
-        "buy_wealth_product", "red", True, True
-    ),
+    "cancel_subscription": ActionPolicy("cancel_subscription", "yellow", True, False),
+    "report_card_lost": ActionPolicy("report_card_lost", "red", True, True),
+    "set_daily_limit": ActionPolicy("set_daily_limit", "yellow", True, False, inspect=True),
+    "transfer_money": ActionPolicy("transfer_money", "yellow", True, False, inspect=True),
+    "buy_wealth_product": ActionPolicy("buy_wealth_product", "red", True, True),
     "redeem_wealth_product": ActionPolicy(
         "redeem_wealth_product", "yellow", True, False, inspect=True
     ),
@@ -207,9 +186,9 @@ class RiskEngine:
             SELECT COALESCE(SUM(t.amount_cents), 0) AS total
             FROM transfer_orders AS t
             JOIN cards AS c ON c.card_id = t.from_card_id
-            WHERE c.owner_id = ?
+            WHERE c.owner_id = %s
               AND t.status = 'completed'
-              AND t.business_date = ?
+              AND t.business_date = %s
             """,
             (user_id, day),
         ).fetchone()
@@ -221,9 +200,9 @@ class RiskEngine:
             """
             SELECT COALESCE(SUM(amount_cents), 0) AS total
             FROM transfer_orders
-            WHERE from_card_id = ?
+            WHERE from_card_id = %s
               AND status = 'completed'
-              AND business_date = ?
+              AND business_date = %s
             """,
             (card_id, day),
         ).fetchone()
@@ -247,27 +226,21 @@ class RiskEngine:
             if action == "transfer_money":
                 amount_cents = _cents(arguments.get("amount_cents"))
                 if amount_cents is None:
-                    amount_cents = self._amount_cents_from_decimal(
-                        arguments.get("amount")
-                    )
+                    amount_cents = self._amount_cents_from_decimal(arguments.get("amount"))
                 snapshot.amount_cents = amount_cents
                 card_id = arguments.get("from_card_id")
                 if isinstance(card_id, int) and not isinstance(card_id, bool):
                     card = connection.execute(
-                        "SELECT owner_id, status, daily_limit_cents FROM cards "
-                        "WHERE card_id = ?",
+                        "SELECT owner_id, status, daily_limit_cents FROM cards WHERE card_id = %s",
                         (card_id,),
                     ).fetchone()
-                    if card is not None and int(card["owner_id"]) == int(
-                        principal.user_id
-                    ):
+                    if card is not None and int(card["owner_id"]) == int(principal.user_id):
                         snapshot.card_status = card["status"]
                         snapshot.card_daily_limit_cents = card["daily_limit_cents"]
                 recipient_id = arguments.get("recipient_id")
                 if isinstance(recipient_id, int) and not isinstance(recipient_id, bool):
                     recipient = connection.execute(
-                        "SELECT owner_id, status, trusted FROM recipients "
-                        "WHERE recipient_id = ?",
+                        "SELECT owner_id, status, trusted FROM recipients WHERE recipient_id = %s",
                         (recipient_id,),
                     ).fetchone()
                     if recipient is not None and int(recipient["owner_id"]) == int(
@@ -276,100 +249,75 @@ class RiskEngine:
                         snapshot.recipient_status = recipient["status"]
                         snapshot.recipient_trusted = bool(recipient["trusted"])
                 if principal.kind != "legacy_demo":
-                    snapshot.transfer_daily_total_cents = (
-                        self.transfer_daily_total_cents(
-                            connection, int(principal.user_id), day
-                        )
+                    snapshot.transfer_daily_total_cents = self.transfer_daily_total_cents(
+                        connection, int(principal.user_id), day
                     )
                 else:
                     snapshot.transfer_daily_total_cents = 0
             elif action == "set_daily_limit":
                 amount_cents = _cents(arguments.get("new_limit_cents"))
                 if amount_cents is None:
-                    amount_cents = self._amount_cents_from_decimal(
-                        arguments.get("daily_limit")
-                    )
+                    amount_cents = self._amount_cents_from_decimal(arguments.get("daily_limit"))
                 snapshot.amount_cents = amount_cents
                 card_id = arguments.get("card_id")
                 if isinstance(card_id, int) and not isinstance(card_id, bool):
                     card = connection.execute(
-                        "SELECT owner_id, status, daily_limit_cents FROM cards "
-                        "WHERE card_id = ?",
+                        "SELECT owner_id, status, daily_limit_cents FROM cards WHERE card_id = %s",
                         (card_id,),
                     ).fetchone()
-                    if card is not None and int(card["owner_id"]) == int(
-                        principal.user_id
-                    ):
+                    if card is not None and int(card["owner_id"]) == int(principal.user_id):
                         snapshot.card_status = card["status"]
                         snapshot.card_daily_limit_cents = card["daily_limit_cents"]
             elif action == "buy_wealth_product":
                 amount_cents = _cents(arguments.get("amount_cents"))
                 if amount_cents is None:
-                    amount_cents = self._amount_cents_from_decimal(
-                        arguments.get("amount")
-                    )
+                    amount_cents = self._amount_cents_from_decimal(arguments.get("amount"))
                 snapshot.amount_cents = amount_cents
                 product_id = arguments.get("product_id")
                 if isinstance(product_id, int) and not isinstance(product_id, bool):
                     product = connection.execute(
-                        "SELECT status, risk_level FROM wealth_products "
-                        "WHERE product_id = ?",
+                        "SELECT status, risk_level FROM wealth_products WHERE product_id = %s",
                         (product_id,),
                     ).fetchone()
                     if product is not None:
                         snapshot.product_status = product["status"]
                         snapshot.product_risk_level = product["risk_level"]
-                snapshot.user_risk_level = self._user_risk_level(
-                    connection, principal
-                )
+                snapshot.user_risk_level = self._user_risk_level(connection, principal)
             elif action == "redeem_wealth_product":
                 amount_cents = _cents(arguments.get("amount_cents"))
                 if amount_cents is None:
-                    amount_cents = self._amount_cents_from_decimal(
-                        arguments.get("amount")
-                    )
+                    amount_cents = self._amount_cents_from_decimal(arguments.get("amount"))
                 snapshot.amount_cents = amount_cents
                 holding_id = arguments.get("holding_id")
                 if isinstance(holding_id, int) and not isinstance(holding_id, bool):
                     holding = connection.execute(
                         "SELECT user_id, status, principal_cents FROM wealth_holdings "
-                        "WHERE holding_id = ?",
+                        "WHERE holding_id = %s",
                         (holding_id,),
                     ).fetchone()
-                    if holding is not None and int(holding["user_id"]) == int(
-                        principal.user_id
-                    ):
+                    if holding is not None and int(holding["user_id"]) == int(principal.user_id):
                         snapshot.holding_status = holding["status"]
             elif action == "cancel_subscription":
                 subscription_id = arguments.get("subscription_id")
-                if isinstance(subscription_id, int) and not isinstance(
-                    subscription_id, bool
-                ):
+                if isinstance(subscription_id, int) and not isinstance(subscription_id, bool):
                     row = connection.execute(
-                        "SELECT owner_id, status FROM subscriptions "
-                        "WHERE subscription_id = ?",
+                        "SELECT owner_id, status FROM subscriptions WHERE subscription_id = %s",
                         (subscription_id,),
                     ).fetchone()
-                    if row is not None and int(row["owner_id"]) == int(
-                        principal.user_id
-                    ):
+                    if row is not None and int(row["owner_id"]) == int(principal.user_id):
                         snapshot.product_status = row["status"]
             elif action == "report_card_lost":
                 card_id = arguments.get("card_id")
                 if isinstance(card_id, int) and not isinstance(card_id, bool):
                     card = connection.execute(
-                        "SELECT owner_id, status FROM cards WHERE card_id = ?",
+                        "SELECT owner_id, status FROM cards WHERE card_id = %s",
                         (card_id,),
                     ).fetchone()
-                    if card is not None and int(card["owner_id"]) == int(
-                        principal.user_id
-                    ):
+                    if card is not None and int(card["owner_id"]) == int(principal.user_id):
                         snapshot.card_status = card["status"]
             return snapshot
-        except sqlite3.Error as error:
-            raise PolicyError(
-                "security_fact_unavailable", "无法读取安全事实，拒绝执行"
-            ) from error
+        except StorageError as error:
+            raise PolicyError("security_fact_unavailable", "无法读取安全事实，拒绝执行") from error
         finally:
             if connection is not None:
                 connection.close()
@@ -392,7 +340,7 @@ class RiskEngine:
     @staticmethod
     def _user_risk_level(connection, principal: Principal):
         row = connection.execute(
-            "SELECT risk_level FROM user_risk_profiles WHERE user_id = ?",
+            "SELECT risk_level FROM user_risk_profiles WHERE user_id = %s",
             (int(principal.user_id),),
         ).fetchone()
         return row["risk_level"] if row is not None else None
@@ -425,20 +373,23 @@ class RiskEngine:
         projected_total_cents = None
 
         if action == "transfer_money":
-            level, requires_confirmation, requires_strong_auth, reasons, threshold_cents, projected_total_cents = (
-                self._transfer_policy(snapshot, reasons)
-            )
+            (
+                level,
+                requires_confirmation,
+                requires_strong_auth,
+                reasons,
+                threshold_cents,
+                projected_total_cents,
+            ) = self._transfer_policy(snapshot, reasons)
         elif action == "set_daily_limit":
-            level, requires_confirmation, requires_strong_auth, reasons = (
-                self._daily_limit_policy(snapshot, reasons)
+            level, requires_confirmation, requires_strong_auth, reasons = self._daily_limit_policy(
+                snapshot, reasons
             )
         elif action == "redeem_wealth_product":
             # 当前冻结策略恒为 yellow；这里只验证持仓安全事实，不做 red 升级。
             reasons.append("redeem_default_yellow")
             if snapshot.amount_cents is not None and snapshot.holding_status is None:
-                raise PolicyError(
-                    "security_fact_unavailable", "缺少持仓安全事实，拒绝执行"
-                )
+                raise PolicyError("security_fact_unavailable", "缺少持仓安全事实，拒绝执行")
             requires_confirmation = True
         elif action in {
             "get_active_subscriptions",
@@ -470,26 +421,29 @@ class RiskEngine:
             requires_strong_auth = False
 
         from .payment_auth import enabled as payment_enabled
+
         if payment_enabled() and action in WRITE_ACTIONS:
             # Authentication strength changes; monetary limits, ownership,
             # suitability, confirmations and the original risk colors do not.
             requires_strong_auth = True
             requires_confirmation = True
-            reasons.append('payment_credential_required')
-            if action=='transfer_money':
+            reasons.append("payment_credential_required")
+            if action == "transfer_money":
                 from .payment_auth import simulated_external
-                if simulated_external(arguments.get('recipient_id')):
-                    level='red';reasons.append('unverified_simulated_external_target')
+
+                if simulated_external(arguments.get("recipient_id")):
+                    level = "red"
+                    reasons.append("unverified_simulated_external_target")
         authentication = (
-            "mock_otp" if requires_strong_auth else (
-                "confirmation" if requires_confirmation else "none"
-            )
+            "mock_otp"
+            if requires_strong_auth
+            else ("confirmation" if requires_confirmation else "none")
         )
         digest = compute_action_digest(action, arguments)
         now = self._now()
         decision = PolicyDecision(
             decision_id=f"pd_{secrets.token_hex(12)}",
-            policy_version=self.config.policy_version+('-payment1' if payment_enabled() else ''),
+            policy_version=self.config.policy_version + ("-payment1" if payment_enabled() else ""),
             permission_level=level,
             allowed=True,
             reason_codes=reasons or ["default_policy"],
@@ -505,7 +459,8 @@ class RiskEngine:
             threshold_cents=threshold_cents,
             projected_total_cents=projected_total_cents,
             decided_at=now,
-            idempotency_managed=action in {
+            idempotency_managed=action
+            in {
                 "transfer_money",
                 "buy_wealth_product",
                 "redeem_wealth_product",
@@ -516,17 +471,11 @@ class RiskEngine:
     def _transfer_policy(self, snapshot: BusinessStateSnapshot, reasons):
         amount = snapshot.amount_cents
         if amount is None:
-            raise PolicyError(
-                "security_fact_unavailable", "缺少转账金额安全事实，拒绝执行"
-            )
+            raise PolicyError("security_fact_unavailable", "缺少转账金额安全事实，拒绝执行")
         if snapshot.card_status is None:
-            raise PolicyError(
-                "security_fact_unavailable", "缺少付款卡安全事实，拒绝执行"
-            )
+            raise PolicyError("security_fact_unavailable", "缺少付款卡安全事实，拒绝执行")
         if snapshot.transfer_daily_total_cents is None:
-            raise PolicyError(
-                "security_fact_unavailable", "缺少累计转账安全事实，拒绝执行"
-            )
+            raise PolicyError("security_fact_unavailable", "缺少累计转账安全事实，拒绝执行")
         threshold = self.config.daily_transfer_confirm_cents
         projected = snapshot.transfer_daily_total_cents + amount
         reasons.append("cumulative_daily_transfer_total_checked")
@@ -540,13 +489,9 @@ class RiskEngine:
     def _daily_limit_policy(self, snapshot: BusinessStateSnapshot, reasons):
         amount = snapshot.amount_cents
         if amount is None:
-            raise PolicyError(
-                "security_fact_unavailable", "缺少新限额安全事实，拒绝执行"
-            )
+            raise PolicyError("security_fact_unavailable", "缺少新限额安全事实，拒绝执行")
         if snapshot.card_daily_limit_cents is None:
-            raise PolicyError(
-                "security_fact_unavailable", "缺少银行卡安全事实，拒绝执行"
-            )
+            raise PolicyError("security_fact_unavailable", "缺少银行卡安全事实，拒绝执行")
         threshold = self.config.daily_limit_escalation_cents
         if amount > threshold:
             reasons.append("daily_limit_upper_escalation")

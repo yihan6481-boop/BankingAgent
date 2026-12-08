@@ -130,9 +130,7 @@ def safe_card_info(card):
         "status": status_to_chinese(card["status"]),
         "daily_limit": cents_to_yuan(card["daily_limit_cents"]),
         "overseas_enabled": switch_to_chinese(card["overseas_enabled"]),
-        "online_payment_enabled": switch_to_chinese(
-            card["online_payment_enabled"]
-        ),
+        "online_payment_enabled": switch_to_chinese(card["online_payment_enabled"]),
     }
 
 

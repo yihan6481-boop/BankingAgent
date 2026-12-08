@@ -22,14 +22,17 @@ independent read catalog is called again.
 
 from __future__ import annotations
 
+from api.auth import SessionID, require_principal
+
 from dataclasses import dataclass
 from typing import Any, Callable, Literal
 from threading import RLock
 
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from agent.output_guard import contains_sensitive_result
-from agent.schemas import ToolResult
+from security.result_guard import contains_sensitive_result
+from contracts.workflow import ToolResult
 from bill_service import get_category_spending, get_monthly_spending, get_transactions_by_month
 from card_service import get_cards
 from subscription_service import get_active_subscriptions, get_monthly_subscription_cost
@@ -39,8 +42,8 @@ from wealth_service import get_risk_profile, get_wealth_holdings, get_wealth_pro
 from security.policy import PolicyError, RiskEngine
 from security.schemas import Principal
 
-from .presenter import _stable_error_code, build_ui_result
-from .schemas import ReadRequest, UiEnvelope, UiError, UiInteraction
+from .read_projection import _stable_error_code, build_ui_result
+from contracts.read import ReadEnvelope, ReadRequest, UiError
 
 
 class _StrictArgs(BaseModel):
@@ -70,10 +73,15 @@ ReadExecutor = Callable[..., dict[str, Any]]
 
 def _protected_read(name, operation):
     from security.tool_guard import guarded_tool_call
+
     result = guarded_tool_call(name, operation, read_only=True)
-    if result.get('code') == 'tool_circuit_open':
-        return {'success': False, 'error_code': 'tool_circuit_open',
-                'message': '查询依赖暂时不可用，请稍后重试', 'data': result['data']}
+    if result.get("code") == "tool_circuit_open":
+        return {
+            "success": False,
+            "error_code": "tool_circuit_open",
+            "message": "查询依赖暂时不可用，请稍后重试",
+            "data": result["data"],
+        }
     return result
 
 
@@ -129,31 +137,23 @@ def _wealth_holdings(_args, principal=None):
 
 READ_SPECS: dict[str, ReadSpec] = {
     "get_cards": ReadSpec(_EmptyArgs, _cards, list, "get_cards"),
-    "get_monthly_spending": ReadSpec(
-        _MonthArgs, _monthly, dict, "get_monthly_spending"
-    ),
+    "get_monthly_spending": ReadSpec(_MonthArgs, _monthly, dict, "get_monthly_spending"),
     "get_transactions_by_month": ReadSpec(
         _MonthArgs, _transactions, list, "get_transactions_by_month"
     ),
-    "get_category_spending": ReadSpec(
-        _MonthArgs, _categories, dict, "get_category_spending"
-    ),
+    "get_category_spending": ReadSpec(_MonthArgs, _categories, dict, "get_category_spending"),
     "get_active_subscriptions": ReadSpec(
         _OptionalCardArgs, _subscriptions, list, "get_active_subscriptions"
     ),
     "get_monthly_subscription_cost": ReadSpec(
         _OptionalCardArgs, _subscription_cost, dict, "get_monthly_subscription_cost"
     ),
-    "get_transfer_recipients": ReadSpec(
-        _EmptyArgs, _recipients, list, "get_transfer_recipients"
-    ),
+    "get_transfer_recipients": ReadSpec(_EmptyArgs, _recipients, list, "get_transfer_recipients"),
     "get_risk_profile": ReadSpec(_EmptyArgs, _risk_profile, dict, "get_risk_profile"),
     "get_wealth_products": ReadSpec(
         _WealthProductArgs, _wealth_products, list, "get_wealth_products"
     ),
-    "get_wealth_holdings": ReadSpec(
-        _EmptyArgs, _wealth_holdings, list, "get_wealth_holdings"
-    ),
+    "get_wealth_holdings": ReadSpec(_EmptyArgs, _wealth_holdings, list, "get_wealth_holdings"),
 }
 
 # Kept independent from Agent Tool Registry on purpose. These names are only
@@ -196,7 +196,7 @@ def _service_result_to_tool_result(value) -> ToolResult:
 
 
 class ReadOnlyService:
-    """Independent read catalog, shared by V1 ``/read`` and V2 ``/read``."""
+    """Deterministic read catalog shared by secure HTTP and dialogue."""
 
     def __init__(self, policy: RiskEngine | None = None):
         self.policy = policy or RiskEngine()
@@ -207,9 +207,7 @@ class ReadOnlyService:
     def validate_arguments(self, name: str, arguments: dict):
         spec = READ_SPECS.get(name)
         if spec is None:
-            return None, _failure(
-                "", "not_found", "unknown_tool", f"没有名为 {name} 的只读查询。"
-            )
+            return None, _failure("", "not_found", "unknown_tool", f"没有名为 {name} 的只读查询。")
         try:
             return spec.argument_model.model_validate(dict(arguments or {})), None
         except ValidationError:
@@ -234,17 +232,18 @@ class ReadOnlyService:
     def execute_validated(self, name: str, validated, principal: Principal | None):
         spec = READ_SPECS[name]
         return self._finish(
-            name, spec, _service_result_to_tool_result(
+            name,
+            spec,
+            _service_result_to_tool_result(
                 _protected_read(name, lambda: spec.execute(validated, principal=principal))
-            ), arguments=validated.model_dump(mode='json')
+            ),
+            arguments=validated.model_dump(mode="json"),
         )
 
     def _finish(self, name: str, spec: ReadSpec, result: ToolResult, session_id="", arguments=None):
         if not result.success:
             detail = result.error_code or "service_error"
-            return _failure(
-                session_id, _stable_error_code(detail), detail, result.message
-            )
+            return _failure(session_id, _stable_error_code(detail), detail, result.message)
         if not isinstance(result.data, spec.result_data_type):
             return _failure(
                 session_id,
@@ -253,7 +252,12 @@ class ReadOnlyService:
                 "只读查询结果类型核验失败",
             )
         from read_models import verify_read
-        if not verify_read(name, result.data, arguments) or contains_sensitive_result(result.data) or contains_sensitive_result(result.message):
+
+        if (
+            not verify_read(name, result.data, arguments)
+            or contains_sensitive_result(result.data)
+            or contains_sensitive_result(result.message)
+        ):
             return _failure(
                 session_id,
                 "verification_failed",
@@ -276,22 +280,25 @@ class ReadOnlyService:
                 "contract_payload_mismatch",
                 f"只读查询没有对应的 result.kind：{name}",
             )
-        return UiEnvelope(
+        return ReadEnvelope(
             session_id=session_id,
             status="success",
             message=result.message or "查询成功",
-            interaction=UiInteraction(),
-            task=None,
             result=ui_result,
             error=None,
         )
 
-    def run(self, session_id: str, body: ReadRequest, principal: Principal | None = None):
+    def run(self, session_id: SessionID, body: ReadRequest, principal: Principal | None = None):
         name = body.tool.strip()
-        from storage.config import pg02_enabled as enabled,PG02_SUPPORTED_TOOLS as SUPPORTED_TOOLS
+        from storage.config import pg02_enabled as enabled, PG02_SUPPORTED_TOOLS as SUPPORTED_TOOLS
+
         if enabled() and name not in SUPPORTED_TOOLS:
-            return _failure(session_id, 'validation_failed', 'pg02_unsupported_business',
-                            'PG02暂不支持该业务，请求未执行。')
+            return _failure(
+                session_id,
+                "validation_failed",
+                "pg02_unsupported_business",
+                "PG02暂不支持该业务，请求未执行。",
+            )
         if name in WRITE_OPERATION_NAMES:
             return _failure(
                 session_id,
@@ -320,7 +327,7 @@ class ReadOnlyService:
             )
 
         # 赛题例外：黄色只读查询必须先获得明确授权，确认后仍走独立只读目录。
-        if principal is not None and name in AUTHORIZATION_REQUIRED_READS:
+        if principal is not None:
             try:
                 decision = self.policy.evaluate(name, principal, {})
             except PolicyError:
@@ -330,12 +337,8 @@ class ReadOnlyService:
                     "security_fact_unavailable",
                     "无法读取安全事实，已拒绝返回业务数据",
                 )
-            if decision.requires_confirmation and not getattr(
-                body, "authorize_query", False
-            ):
-                return _authorization_required(
-                    session_id, name, decision
-                )
+            if decision.requires_confirmation and not body.authorize_query:
+                return _authorization_required(session_id)
 
         try:
             result = _service_result_to_tool_result(
@@ -348,32 +351,27 @@ class ReadOnlyService:
                 "tool_execution_error",
                 "只读查询执行异常",
             )
-        return self._finish(name, spec, result, session_id, validated.model_dump(mode='json'))
+        return self._finish(name, spec, result, session_id, validated.model_dump(mode="json"))
 
 
-def _authorization_required(session_id: str, name: str, decision) -> UiEnvelope:
-    message = (
-        "该查询属于只读但需要显式授权的类别（赛题策略例外）；"
-        "请通过显式确认接口授权后再查询，未授权前不会返回业务数据。"
+def _authorization_required(session_id: str) -> ReadEnvelope:
+    return ReadEnvelope(
+        session_id=session_id,
+        status="need_confirmation",
+        message="该查询需要显式授权；授权前不会返回业务数据。",
+        error=UiError(
+            code="query_authorization_required",
+            detail_code="query_authorization_required",
+            message="该查询需要显式授权；授权前不会返回业务数据。",
+        ),
     )
-    envelope = _failure(
-        session_id,
-        "validation_failed",
-        "query_authorization_required",
-        message,
-    )
-    if envelope.error is not None:
-        envelope.error.detail_code = "query_authorization_required"
-    return envelope
 
 
-def _failure(session_id: str, code, detail_code, message: str) -> UiEnvelope:
-    return UiEnvelope(
+def _failure(session_id: SessionID, code, detail_code, message: str) -> ReadEnvelope:
+    return ReadEnvelope(
         session_id=session_id,
         status="failed",
         message=message,
-        interaction=UiInteraction(),
-        task=None,
         result=None,
         error=UiError(code=code, detail_code=detail_code, message=message),
     )
@@ -389,3 +387,14 @@ def get_read_only_service() -> ReadOnlyService:
         if _service is None:
             _service = ReadOnlyService()
         return _service
+
+
+# The same catalog backs explicit dialogue consent and direct UI reads.
+router = APIRouter(prefix="/api/me", tags=["read"])
+
+
+@router.post("/read", response_model=ReadEnvelope)
+def read(
+    session_id: SessionID, body: ReadRequest, principal: Principal = Depends(require_principal)
+):
+    return get_read_only_service().run(session_id, body, principal=principal)

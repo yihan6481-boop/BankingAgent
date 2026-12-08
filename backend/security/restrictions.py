@@ -126,8 +126,13 @@ class SecurityRestrictions:
 
     # ------------------------------------------------------------ counters
     def _record(
-        self, scope: str, subject: str, counter_type: str, *,
-        connection=None, window_seconds: int | None = None,
+        self,
+        scope: str,
+        subject: str,
+        counter_type: str,
+        *,
+        connection=None,
+        window_seconds: int | None = None,
     ) -> int:
         now = self._now()
         window = window_seconds or self.config.strong_auth_failure_window_seconds
@@ -137,11 +142,12 @@ class SecurityRestrictions:
             from .db import get_connection  # local import to avoid cycles
 
             connection = get_connection()
-            connection.execute("BEGIN IMMEDIATE")
         try:
+            if owns:
+                connection.lock_owner()
             row = connection.execute(
-                "SELECT count FROM security_counters WHERE scope = ? AND "
-                "scope_key = ? AND counter_type = ? AND window_started_at = ?",
+                "SELECT count FROM security_counters WHERE scope = %s AND "
+                "scope_key = %s AND counter_type = %s AND window_started_at = %s",
                 (scope, subject, counter_type, bucket),
             ).fetchone()
             if row is None:
@@ -150,7 +156,7 @@ class SecurityRestrictions:
                     INSERT INTO security_counters (
                         scope, scope_key, counter_type, window_started_at,
                         count, updated_at
-                    ) VALUES (?, ?, ?, ?, 1, ?)
+                    ) VALUES (%s, %s, %s, %s, 1, %s)
                     """,
                     (scope, subject, counter_type, bucket, now.isoformat()),
                 )
@@ -158,11 +164,15 @@ class SecurityRestrictions:
             else:
                 count = int(row["count"]) + 1
                 connection.execute(
-                    "UPDATE security_counters SET count = ?, updated_at = ? "
-                    "WHERE scope = ? AND scope_key = ? AND counter_type = ? "
-                    "AND window_started_at = ?",
+                    "UPDATE security_counters SET count = %s, updated_at = %s "
+                    "WHERE scope = %s AND scope_key = %s AND counter_type = %s "
+                    "AND window_started_at = %s",
                     (
-                        count, now.isoformat(), scope, subject, counter_type,
+                        count,
+                        now.isoformat(),
+                        scope,
+                        subject,
+                        counter_type,
                         bucket,
                     ),
                 )
@@ -182,8 +192,8 @@ class SecurityRestrictions:
         bucket = _window_start(now, window_seconds)
         with read_connection() as connection:
             row = connection.execute(
-                "SELECT count FROM security_counters WHERE scope = ? AND "
-                "scope_key = ? AND counter_type = ? AND window_started_at = ?",
+                "SELECT count FROM security_counters WHERE scope = %s AND "
+                "scope_key = %s AND counter_type = %s AND window_started_at = %s",
                 (scope, subject, counter_type, bucket),
             ).fetchone()
         return int(row["count"]) if row is not None else 0
@@ -192,8 +202,8 @@ class SecurityRestrictions:
         now = self._now()
         with read_connection() as connection:
             rows = connection.execute(
-                "SELECT locked_until FROM security_counters WHERE scope = ? AND "
-                "scope_key = ? AND locked_until IS NOT NULL "
+                "SELECT locked_until FROM security_counters WHERE scope = %s AND "
+                "scope_key = %s AND locked_until IS NOT NULL "
                 "ORDER BY locked_until DESC LIMIT 1",
                 (scope, subject),
             ).fetchall()
@@ -206,8 +216,9 @@ class SecurityRestrictions:
                 return until
         return None
 
-    def _set_lock(self, scope: str, subject: str, until: datetime, reason_code: str,
-                  connection=None):
+    def _set_lock(
+        self, scope: str, subject: str, until: datetime, reason_code: str, connection=None
+    ):
         now = self._now()
         bucket = _window_start(now, self.config.strong_auth_failure_window_seconds)
         owns = connection is None
@@ -215,21 +226,26 @@ class SecurityRestrictions:
             from .db import get_connection
 
             connection = get_connection()
-            connection.execute("BEGIN IMMEDIATE")
         try:
+            if owns:
+                connection.lock_owner()
             connection.execute(
                 """
                 INSERT INTO security_counters (
                     scope, scope_key, counter_type, window_started_at, count,
                     locked_until, reason_code, updated_at
-                ) VALUES (?, ?, 'lock', ?, 0, ?, ?, ?)
-                ON CONFLICT(scope, scope_key, counter_type, window_started_at)
+                ) VALUES (%s, %s, 'lock', %s, 0, %s, %s, %s)
+                ON CONFLICT(owner_uuid,scope, scope_key, counter_type, window_started_at)
                 DO UPDATE SET locked_until = excluded.locked_until,
                               reason_code = excluded.reason_code,
                               updated_at = excluded.updated_at
                 """,
                 (
-                    scope, subject, bucket, until.isoformat(), reason_code,
+                    scope,
+                    subject,
+                    bucket,
+                    until.isoformat(),
+                    reason_code,
                     now.isoformat(),
                 ),
             )
@@ -244,21 +260,24 @@ class SecurityRestrictions:
                 connection.close()
 
     # ---------------------------------------------- strong auth failures
-    def record_strong_auth_failure(self, principal: Principal | None, *,
-                                   session_id: str | None = None,
-                                   connection=None) -> RestrictionStatus | None:
+    def record_strong_auth_failure(
+        self, principal: Principal | None, *, session_id: str | None = None, connection=None
+    ) -> RestrictionStatus | None:
         subject = self._subject(principal, session_id)
         count = self._record(
-            STRONG_AUTH_SCOPE, subject, "verification_failure",
+            STRONG_AUTH_SCOPE,
+            subject,
+            "verification_failure",
             connection=connection,
             window_seconds=self.config.strong_auth_failure_window_seconds,
         )
         if count >= self.config.strong_auth_failure_threshold:
-            until = self._now() + timedelta(
-                seconds=self.config.strong_auth_lockout_seconds
-            )
+            until = self._now() + timedelta(seconds=self.config.strong_auth_lockout_seconds)
             self._set_lock(
-                STRONG_AUTH_SCOPE, subject, until, "verification_failure_threshold",
+                STRONG_AUTH_SCOPE,
+                subject,
+                until,
+                "verification_failure_threshold",
                 connection=connection,
             )
             return RestrictionStatus(
@@ -273,9 +292,9 @@ class SecurityRestrictions:
             )
         return None
 
-    def clear_strong_auth_failures(self, principal: Principal | None, *,
-                                   session_id: str | None = None,
-                                   connection=None):
+    def clear_strong_auth_failures(
+        self, principal: Principal | None, *, session_id: str | None = None, connection=None
+    ):
         """A *successful* verification resets the failure window."""
         subject = self._subject(principal, session_id)
         owns = connection is None
@@ -283,10 +302,11 @@ class SecurityRestrictions:
             from .db import get_connection
 
             connection = get_connection()
-            connection.execute("BEGIN IMMEDIATE")
         try:
+            if owns:
+                connection.lock_owner()
             connection.execute(
-                "DELETE FROM security_counters WHERE scope = ? AND scope_key = ? "
+                "DELETE FROM security_counters WHERE scope = %s AND scope_key = %s "
                 "AND counter_type = 'verification_failure'",
                 (STRONG_AUTH_SCOPE, subject),
             )
@@ -296,22 +316,25 @@ class SecurityRestrictions:
             if owns:
                 connection.close()
 
-    def strong_auth_lock(self, principal: Principal | None, *,
-                         session_id: str | None = None) -> RestrictionStatus | None:
+    def strong_auth_lock(
+        self, principal: Principal | None, *, session_id: str | None = None
+    ) -> RestrictionStatus | None:
         subject = self._subject(principal, session_id)
         until = self._lock_until(STRONG_AUTH_SCOPE, subject)
         if until is None:
             return None
-        return self._restriction("strong_auth_lockout", subject, until,
-                                 "verification_failure_threshold")
+        return self._restriction(
+            "strong_auth_lockout", subject, until, "verification_failure_threshold"
+        )
 
     def strong_auth_lock_for_user(self, user_id: int) -> RestrictionStatus | None:
         subject = f"user:{int(user_id)}"
         until = self._lock_until(STRONG_AUTH_SCOPE, subject)
         if until is None:
             return None
-        return self._restriction("strong_auth_lockout", subject, until,
-                                 "verification_failure_threshold")
+        return self._restriction(
+            "strong_auth_lockout", subject, until, "verification_failure_threshold"
+        )
 
     def _restriction(self, kind, subject, until, reason_code) -> RestrictionStatus:
         now = self._now()
@@ -349,17 +372,19 @@ class SecurityRestrictions:
         """Count a *confirmed* violation.  Benign refusals return ``None``."""
         if not self.is_suspicious_error(error_code):
             return None
-        subject = self._subject(principal, session_id) if principal else (
-            f"source:{source}" if source else self._subject(None, session_id)
+        subject = (
+            self._subject(principal, session_id)
+            if principal
+            else (f"source:{source}" if source else self._subject(None, session_id))
         )
         count = self._record(
-            SUSPICIOUS_SCOPE, subject, "violation",
+            SUSPICIOUS_SCOPE,
+            subject,
+            "violation",
             window_seconds=self.config.suspicious_window_seconds,
         )
         if count >= self.config.suspicious_threshold:
-            until = self._now() + timedelta(
-                seconds=self.config.suspicious_lockout_seconds
-            )
+            until = self._now() + timedelta(seconds=self.config.suspicious_lockout_seconds)
             self._set_lock(SUSPICIOUS_SCOPE, subject, until, error_code)
             return RestrictionStatus(
                 kind="suspicious_restriction",
@@ -380,53 +405,67 @@ class SecurityRestrictions:
         until = self._lock_until(SUSPICIOUS_SCOPE, subject)
         if until is None:
             return None
-        return self._restriction("suspicious_restriction", subject, until,
-                                 "suspicious_threshold_reached")
+        return self._restriction(
+            "suspicious_restriction", subject, until, "suspicious_threshold_reached"
+        )
 
     # ------------------------------------------ unauthenticated compatibility
     def record_unauthenticated_attempt(self, source: str):
         from .login_limit import reserve
-        wait = reserve(source, '')
+
+        wait = reserve(source, "")
         if not wait:
             return None
-        return self._restriction('suspicious_restriction', 'source:login',
-                                 self._now() + timedelta(seconds=wait),
-                                 'unauthenticated_rate_limit')
+        return self._restriction(
+            "suspicious_restriction",
+            "source:login",
+            self._now() + timedelta(seconds=wait),
+            "unauthenticated_rate_limit",
+        )
 
     def unauthenticated_restriction(self, source: str):
         from .login_limit import reserve
-        wait = reserve(source, '', status_only=True)
+
+        wait = reserve(source, "", status_only=True)
         if not wait:
             return None
-        return self._restriction('suspicious_restriction', 'source:login',
-                                 self._now() + timedelta(seconds=wait),
-                                 'unauthenticated_rate_limit')
+        return self._restriction(
+            "suspicious_restriction",
+            "source:login",
+            self._now() + timedelta(seconds=wait),
+            "unauthenticated_rate_limit",
+        )
 
     # ----------------------------------------------------- circuit breaker
     def breaker_status(self, tool_name: str) -> BreakerStatus:
         from .tool_guard import breaker_operation, dependency_for
-        value = breaker_operation(dependency_for(tool_name), 'status')
-        return BreakerStatus(tool=tool_name, state=value['state'],
-                             failure_count=value['failure_count'])
+
+        value = breaker_operation(dependency_for(tool_name), "status")
+        return BreakerStatus(
+            tool=tool_name, state=value["state"], failure_count=value["failure_count"]
+        )
 
     def breaker_allows(self, tool_name: str) -> tuple[bool, BreakerStatus]:
         # Observational compatibility API. guarded_tool_call reserves atomically.
         status = self.breaker_status(tool_name)
-        return status.state == 'closed', status
+        return status.state == "closed", status
 
     def record_tool_success(self, tool_name: str):
         from .tool_guard import breaker_operation, dependency_for
-        breaker_operation(dependency_for(tool_name), 'success')
+
+        breaker_operation(dependency_for(tool_name), "success")
 
     def record_tool_failure(self, tool_name: str, error_code: str | None) -> BreakerStatus:
         from .tool_guard import breaker_operation, dependency_for, _INFRA_CODES
+
         if error_code in _INFRA_CODES:
-            breaker_operation(dependency_for(tool_name), 'failure', error_code)
+            breaker_operation(dependency_for(tool_name), "failure", error_code)
         return self.breaker_status(tool_name)
 
     def claim_half_open_probe(self, tool_name: str) -> bool:
         from .tool_guard import breaker_operation, dependency_for
-        return breaker_operation(dependency_for(tool_name), 'read')['allowed']
+
+        return breaker_operation(dependency_for(tool_name), "read")["allowed"]
 
     def manual_reset(self, tool_name: str) -> BreakerStatus:
         # Explicit server operator API, never registered as an LLM tool.

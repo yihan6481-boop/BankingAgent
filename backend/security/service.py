@@ -11,7 +11,6 @@ from datetime import datetime, timezone
 from threading import RLock
 
 from .config import DEFAULT_SECURITY_CONFIG, SecurityConfig, load_security_config
-from .identity import IdentityService
 from .restrictions import SecurityRestrictions
 from .strong_auth import MockOTPProvider, StrongAuthService
 from .executor import SecurityExecutionGateway
@@ -28,20 +27,19 @@ class SecurityServices:
     def __init__(self, config: SecurityConfig | None = None, now_provider=None):
         self.config = config or DEFAULT_SECURITY_CONFIG
         self.now_provider = now_provider or utcnow
-        from storage.config import pg02_enabled as enabled
-        if enabled():
-            if self.config.authentication_mode != 'secure':
-                raise ValueError('pg02_requires_secure_mode')
-            from storage.pg02_identity import PgIdentityService
-            self.identity = PgIdentityService(self.config, now_provider=self.now_provider)
-        else:
-            self.identity = IdentityService(self.config, now_provider=self.now_provider)
+        from storage.pg02_identity import PgIdentityService
+
+        if self.config.authentication_mode != "secure":
+            raise ValueError("pg02_requires_secure_mode")
+        self.identity = PgIdentityService(self.config, now_provider=self.now_provider)
         self.policy = RiskEngine(self.config, now_provider=self.now_provider)
         from .mock_inbox import inbox
 
         from .totp import TOTPService, AuthAdapter
+
         self.totp = TOTPService(self.config, now_provider=self.now_provider)
         from .payment_auth import PaymentAuthService
+
         self.payment_auth = PaymentAuthService(self.config, now_provider=self.now_provider)
         self.strong_auth = AuthAdapter(
             self.config,
@@ -51,9 +49,7 @@ class SecurityServices:
             inbox=inbox,
         )
         self.strong_auth.payment_auth = self.payment_auth
-        self.restrictions = SecurityRestrictions(
-            self.config, now_provider=self.now_provider
-        )
+        self.restrictions = SecurityRestrictions(self.config, now_provider=self.now_provider)
         self.gateway = SecurityExecutionGateway(
             self.config,
             policy=self.policy,

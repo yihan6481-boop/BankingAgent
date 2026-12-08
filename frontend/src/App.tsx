@@ -45,10 +45,10 @@ export default function App(){
   const {active} = ctrl
   const [paidStatus,setPaidStatus]=useState<CapabilityStatus|null>(null)
   const dialogue = useDialogue(active,true)
-  useEffect(()=>{let live=true;if(active?.valid&&!dialogue.busy)void request<CapabilityStatus>(`/secure/sessions/${encodeURIComponent(active.id)}/mobile/capabilities`,active.id).then(v=>{if(live)setPaidStatus(v)}).catch(()=>{});else if(!active?.valid)setPaidStatus(null);return()=>{live=false}},[active?.id,active?.valid,dialogue.busy])
+  useEffect(()=>{let live=true;if(active?.valid&&!dialogue.busy)void request<CapabilityStatus>(`/me/mobile/capabilities`,active.id).then(v=>{if(live)setPaidStatus(v)}).catch(()=>{});else if(!active?.valid)setPaidStatus(null);return()=>{live=false}},[active?.id,active?.valid,dialogue.busy])
   const [online,setOnline]=useState(navigator.onLine),[support,setSupport]=useState<{automation_paused:boolean;state:string}|null>(null)
   useEffect(()=>{const update=()=>setOnline(navigator.onLine);window.addEventListener('online',update);window.addEventListener('offline',update);return()=>{window.removeEventListener('online',update);window.removeEventListener('offline',update)}},[])
-  useEffect(()=>{if(!active?.valid){setSupport(null);return}let live=true;const load=()=>{if(document.visibilityState==='visible')void request<{automation_paused:boolean;state:string}>(`/secure/sessions/${encodeURIComponent(active.id)}/mobile/support`,active.id).then(v=>{if(live)setSupport(v)}).catch(()=>{})};load();const t=setInterval(load,3000);return()=>{live=false;clearInterval(t)}},[active?.id,active?.valid])
+  useEffect(()=>{if(!active?.valid){setSupport(null);return}let live=true;const load=()=>{if(document.visibilityState==='visible')void request<{automation_paused:boolean;state:string}>(`/me/mobile/support`,active.id).then(v=>{if(live)setSupport(v)}).catch(()=>{})};load();const t=setInterval(load,3000);return()=>{live=false;clearInterval(t)}},[active?.id,active?.valid])
   const [quick,setQuick]=useState(false)
   const [billBusy,setBillBusy] = useState(false)
   const loading = ctrl.loading || billBusy || dialogue.busy
@@ -80,7 +80,7 @@ export default function App(){
   const [invoiceVersion,setInvoiceVersion]=useState(0)
   const [loginOpen,setLoginOpen] = useState(false)
   const [paymentSecurity,setPaymentSecurity]=useState<PaymentSecurityStatus>({enabled:false})
-  useEffect(()=>{let live=true;setPaymentSecurity({enabled:false});if(active?.valid)void request<PaymentSecurityStatus>(`/secure/sessions/${active.id}/mobile/security`,active.id).then(v=>{if(live)setPaymentSecurity(v)}).catch(()=>{});return()=>{live=false}},[active?.id,active?.valid])
+  useEffect(()=>{let live=true;setPaymentSecurity({enabled:false});if(active?.valid)void request<PaymentSecurityStatus>(`/me/mobile/security`,active.id).then(v=>{if(live)setPaymentSecurity(v)}).catch(()=>{});return()=>{live=false}},[active?.id,active?.valid])
   useEffect(()=>{
     if(!drawer)return
     const previous=document.activeElement as HTMLElement|null

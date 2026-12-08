@@ -4,9 +4,7 @@ The verification code must reach the human operator through a channel that is
 **not** the normal API surface:
 
 * it is not registered as an Agent tool, so the LLM can never read a code;
-* it is not a freely readable public endpoint — the HTTP route only returns
-  codes for the local demo when ``BA07_MOCK_OTP_INBOX_TOKEN`` matches, and the
-  primary interface is the local CLI ``python -m security.otp_inbox``;
+* operators use the local CLI ``python -m security.otp_inbox``;
 * it is never written into the business database, the audit chain, fixtures,
   ``/state``, error payloads or logs.
 """
@@ -69,7 +67,7 @@ class MockOTPInbox:
         with self._lock:
             self._memory.append(payload)
             if len(self._memory) > self.max_entries:
-                self._memory = self._memory[-self.max_entries:]
+                self._memory = self._memory[-self.max_entries :]
             if self.persist:
                 try:
                     with self.path.open("a", encoding="utf-8") as handle:
@@ -96,7 +94,7 @@ class MockOTPInbox:
                         continue
             except OSError:
                 return []
-            return result[-self.max_entries:]
+            return result[-self.max_entries :]
 
     def latest(
         self,
