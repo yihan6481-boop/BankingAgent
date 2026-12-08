@@ -32,14 +32,9 @@ class Verdict(StrictModel):
 
 def required(name):
     from .links import MUTATIONS
-    from .business import READS
+    from .payment_tools import PAYMENT_WRITE_NAMES
 
-    return name in MUTATIONS or name in READS - {
-        "get_cards",
-        "get_transfer_recipients",
-        "get_wealth_products",
-        "get_risk_profile",
-    }
+    return name in MUTATIONS | PAYMENT_WRITE_NAMES
 
 
 def payload(p, sid, cid, text, history, name, args):

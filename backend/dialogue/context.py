@@ -414,16 +414,6 @@ def assemble(
         selected.insert(0, view)
         compacted += n
     needed = with_sources({t.get("id") for t in selected})
-    # Both reviewers get exactly the same bounded conversational selection.
-    visible = {r["turn"] for r in review_history(selected) if not r.get("content_omitted")}
-    if len(visible) < len(selected):
-        selected = [t for t in selected if t.get("id") in visible]
-        history = []
-        for view in selected:
-            history.extend([{"role": "user", "content": view["user_text"]}, *view["exchanges"]])
-            if view["answer"]:
-                history.append(answer_message(view))
-        needed = with_sources({t.get("id") for t in selected})
     messages = [needed[0], *history, *needed[1:]]
     return messages, dict(
         utf8_bytes=size(messages, tools),

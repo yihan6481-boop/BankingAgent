@@ -29,40 +29,75 @@ export function authHeaders(sid?: string): Record<string, string> {
   return token ? { Authorization: `Bearer ${token}` } : {}
 }
 
-export interface DialogueStreamEvent {type:string;text:string;done:boolean}
-/** Only server-reviewed answer snapshots are accepted here, never model deltas. */
-export async function readDialogueStream<T>(path:string,sid:string,body:unknown,onEvent:(event:DialogueStreamEvent)=>void,limits={totalMs:270000,idleMs:30000}):Promise<T>{
+export interface DialogueToolStatus {
+  call_id: string
+  tool: string
+  status: 'started' | 'finished'
+  outcome?: string
+}
+export interface DialogueGrounding { checked: boolean; matched: boolean }
+export type DialogueStreamEvent =
+  | {type: 'delta' | 'answer'; text: string}
+  | ({type: 'tool_status'} & DialogueToolStatus)
+  | ({type: 'grounding'} & DialogueGrounding)
+
+export async function readDialogueStream<T>(
+  path: string, sid: string, body: {client_message_id: string; message: string},
+  onEvent: (event: DialogueStreamEvent) => void,
+  limits = {totalMs: 270000, idleMs: 30000},
+): Promise<T>{
   if(navigator.onLine===false)throw new ApiError('offline_before_submit','网络已断开，消息尚未发出。连接后可核实并重试。')
   const controller=new AbortController(),deadline=setTimeout(()=>controller.abort(),limits.totalMs)
   let response:Response
-  try{response=await fetch(`${BASE}${path}`,{method:'POST',cache:'no-store',signal:controller.signal,headers:{'Content-Type':'application/json',...authHeaders(sid)},body:JSON.stringify(body)})}catch{clearTimeout(deadline);throw new ApiError('network_error','连接中断或等待超时，请先核实原轮次；未自动重发。')}
+  try{response=await fetch(`${BASE}${path}`,{method:'POST',cache:'no-store',signal:controller.signal,headers:{Accept:'text/event-stream','Content-Type':'application/json',...authHeaders(sid)},body:JSON.stringify(body)})}catch{clearTimeout(deadline);throw new ApiError('network_error','连接中断或等待超时，请先核实原轮次；未自动重发。')}
   if(!response.ok){if(response.status===401)forgetCredential(sid);let timer:ReturnType<typeof setTimeout>|undefined,value:any
     try{value=await Promise.race([response.json().catch(()=>null),new Promise(resolve=>{timer=setTimeout(()=>resolve(null),2000)})])}
     finally{if(timer!==undefined)clearTimeout(timer);clearTimeout(deadline);controller.abort()}
     throw new ApiError(value?.error?.code||value?.code||'request_failed',value?.error?.message||value?.message||'暂时无法接收回复，请读取本条消息状态后再试。',response.status,value?.data??null)
   }
   if(!response.body){clearTimeout(deadline);throw new ApiError('stream_unavailable','当前连接无法接收回复，请核实原轮次。')}
-  const reader=response.body.getReader(),decoder=new TextDecoder();let buffer='',client='';let last=0
+  const reader=response.body.getReader(),decoder=new TextDecoder();let buffer='',turnId='';let last=0
   const read=async()=>{let timer:ReturnType<typeof setTimeout>|undefined
     try{return await Promise.race([reader.read(),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new ApiError('stream_timeout','回复等待超时，结果待核实；请读取原轮次，未重新提交业务。')),limits.idleMs)})])}
     finally{if(timer!==undefined)clearTimeout(timer)}
   }
-  try{while(true){const part=await read();buffer+=decoder.decode(part.value,{stream:!part.done});if(buffer.length>2_000_000)throw new Error('stream_limit');let end:number
-    while((end=buffer.indexOf('\n\n'))>=0){const frame=buffer.slice(0,end);buffer=buffer.slice(end+2);const data=frame.split('\n').filter(s=>s.startsWith('data:')).map(s=>s.slice(5)).join('\n');if(!data)continue
+  try{while(true){const part=await read();buffer+=decoder.decode(part.value,{stream:!part.done});if(buffer.length>2_000_000)throw new Error('stream_limit');let boundary:RegExpExecArray|null
+    while((boundary=/\r?\n\r?\n/.exec(buffer))){const frame=buffer.slice(0,boundary.index);buffer=buffer.slice(boundary.index+boundary[0].length);const data=frame.split(/\r?\n/).filter(s=>s.startsWith('data:')).map(s=>s.slice(5).replace(/^ /,'')).join('\n');if(!data)continue
       const event=JSON.parse(data)
-      if(event.client_message_id!==((body as any).client_message_id))throw new Error('stream_binding')
-      if(client&&client!==event.client_message_id)throw new Error('stream_binding');client=event.client_message_id
-      if(event.type==='answer'){if(event.sequence<=last)continue;if(event.sequence!==last+1||typeof event.text!=='string'||event.publication!=='reviewed_segments')throw new Error('stream_sequence');last=event.sequence;onEvent(event)}
+      if(event.client_message_id!==body.client_message_id)throw new Error('stream_binding')
+      if(typeof event.turn_id==='string'){
+        if(turnId&&turnId!==event.turn_id)throw new Error('stream_binding')
+        turnId=event.turn_id
+      }
+      if(event.type==='answer'){
+        if(event.sequence<=last)continue
+        if(event.sequence!==last+1||typeof event.text!=='string'||event.publication!=='reviewed_segments')throw new Error('stream_sequence')
+        last=event.sequence
+        onEvent({type:'answer',text:event.text})
+      }
+      if(event.type==='delta'){
+        if(typeof event.text!=='string')throw new Error('stream_delta')
+        onEvent({type:'delta',text:event.text})
+      }
+      if(event.type==='tool_status'&&typeof event.call_id==='string'&&typeof event.tool==='string'&&['started','finished'].includes(event.status)){
+        onEvent({type:'tool_status',call_id:event.call_id,tool:event.tool,status:event.status,outcome:typeof event.outcome==='string'?event.outcome:undefined})
+      }
+      if(event.type==='grounding'&&typeof event.checked==='boolean'&&typeof event.matched==='boolean'){
+        onEvent({type:'grounding',checked:event.checked,matched:event.matched})
+      }
       if(event.type==='complete'){
         const value=event.dialogue,target=decodeURIComponent(path.match(/\/dialogues\/([^/]+)\//)?.[1]||'')
-        const turns=value?.turns?.filter((t:any)=>t.client_message_id===(body as any).client_message_id)
-        if(event.publication!=='reviewed_segments'||value?.id!==target||!Array.isArray(turns)||turns.length!==1)throw new Error('stream_terminal_binding')
+        const turns=Array.isArray(value?.turns)?value.turns.filter((t:any)=>t?.client_message_id===body.client_message_id):[]
+        if(event.publication!=='reviewed_segments'||value?.id!==target||turns.length!==1||(turnId&&turns[0].id!==turnId))throw new Error('stream_terminal_binding')
         if(!['completed','failed','cancelled','interrupted'].includes(turns[0].status))throw new ApiError('stream_pending','原轮次尚未结束，请读取状态核实，未重新提交。')
         // The bound terminal envelope is the protocol boundary. A proxy may
         // keep the HTTP body open after it; waiting for EOF would hold busy.
         return value as T
       }
-      if(event.type==='error')throw new ApiError(event.code||'stream_failed',event.message||'回复连接未完成，请核实原轮次。',typeof event.status==='number'?event.status:0,event.data??null)
+      if(event.type==='error'){
+        if(event.code==='authentication_expired'||event.status===401)forgetCredential(sid)
+        throw new ApiError(event.code||'stream_failed',event.message||'回复连接未完成，请核实原轮次。',typeof event.status==='number'?event.status:0,event.data??null)
+      }
     }
     if(part.done)break
   }}catch(e){if(e instanceof ApiError)throw e;throw new ApiError('stream_interrupted','回复接收中断，已显示部分保留；请核实原轮次。')}finally{clearTimeout(deadline);controller.abort();void reader.cancel().catch(()=>{});reader.releaseLock()}

@@ -111,9 +111,10 @@ class Budget:
 
     def reserve(self, payload):
         # UTF-8 bytes plus framing >= token count for this text/JSON protocol.
+        output_limit = payload.get("max_completion_tokens", payload.get("max_tokens"))
         upper = (
             len(json.dumps(payload, ensure_ascii=False).encode())
-            + payload.get("max_tokens", 2048)
+            + (output_limit if output_limit is not None else 2048)
             + 2048
         )
         with self.locked() as ledger:
@@ -157,7 +158,7 @@ class Budget:
                     status="reserved",
                     thinking=payload.get("thinking"),
                     reasoning_effort=payload.get("reasoning_effort"),
-                    max_output_tokens=payload.get("max_tokens"),
+                    max_output_tokens=output_limit,
                     usage_status="unverified",
                     assistant_messages=sum(
                         m.get("role") == "assistant" for m in payload.get("messages", [])

@@ -10,12 +10,13 @@ from lifecycle.store import TaskError
 from foundation.contracts import feedback, classify
 from storage.pg02 import verified_owned_session, principal_scope
 from security.service import get_security_services
-from .provider import DeepSeek, ModelError
+from .provider import create_provider, ModelError
 from .budget import BudgetError
 from .context import assemble, ContextError, MODEL_WINDOW_TURNS
 from .projection import project, safe_text, user_text
 from .store import DialogueStore
-from .tools import catalog, execute
+from .tools import catalog, execute, is_read_tool
+from .tool_router import route, routed_domains, schema_size, telemetry
 from .links import tool_scope
 from . import answer_contract as answers
 
@@ -106,11 +107,12 @@ MEMORY_WRITES = frozenset(
 
 
 class DialogueLoop:
-    def __init__(self, provider=None, limits=None, allowed_tools=None):
-        self.provider = provider or DeepSeek()
+    def __init__(self, provider=None, limits=None, allowed_tools=None, *, on_event=None):
+        self.provider = provider or create_provider()
         self.limits = limits or Limits.configured()
         self.store = DialogueStore()
         self.allowed_tools = allowed_tools
+        self.on_event = on_event
 
     def retain_protocol(self, tid, slot, public_message, model_message):
         retain = getattr(self.provider, "retain_protocol", None)
@@ -210,12 +212,15 @@ class _DialogueTurn:
         self.answer_failures = 0
         self.facts = []
         self.current_text = self.text
-        self.current_history = []
         self.review_history_input = []
         self.last_candidate = None
         self.stop_reason = None
         self.usage = dict(requests=0, tool_calls=0, prompt_tokens=0, completion_tokens=0, models=[])
         self.usage.update(self.turn.get("usage") or {})
+        self.usage.update(telemetry(self.usage))
+        self.read_answer = None
+        self.published_text = ""
+        self.lightweight_read = False
 
         saved_calls = self.loop.store.calls(self.tid)
         self.calls = len(saved_calls)
@@ -250,13 +255,6 @@ class _DialogueTurn:
         bind_turn = getattr(self.loop.provider, "bind_turn", None)
         if callable(bind_turn):
             bind_turn(self.tid, self.turn.get("usage", {}).get("lease_generation"))
-        self.tools = [
-            tool
-            for tool in catalog()
-            if self.loop.allowed_tools is None
-            or tool["function"]["name"] in self.loop.allowed_tools
-        ]
-        self.offered_tools = {tool["function"]["name"] for tool in self.tools}
         self.memory_epoch = self.usage.get("r4_memory_epoch")
         self.memory_context = (
             {
@@ -273,13 +271,43 @@ class _DialogueTurn:
                 availability="unknown", items=[], reason="answer_only_existing_evidence"
             )
         self.current_text = self.text
-        self.current_history = []
         self.after_turn = None
 
-    def _complete(self, messages, current_tools, timeout, stage):
+    def _emit(self, kind, **data):
+        if self.loop.on_event is not None:
+            self.loop.on_event(kind, turn_id=self.tid, **data)
+
+    def _mark_first_text(self):
+        if self.usage["ttft_ms"] is None:
+            self.usage["ttft_ms"] = round((time.monotonic() - self.start) * 1000, 2)
+
+    def _live_read_callback(self):
+        expected = self.read_answer
+        received = ""
+        viable = bool(expected) and expected.startswith(self.published_text)
+
+        def publish(chunk):
+            nonlocal received, viable
+            if not viable:
+                return
+            received += chunk
+            viable = expected.startswith(received)
+            if viable and len(received) > len(self.published_text):
+                suffix = received[len(self.published_text) :]
+                self.published_text = received
+                self._mark_first_text()
+                self._emit("delta", text=suffix)
+
+        return publish
+
+    def _complete(self, messages, current_tools, timeout, stage, *, on_delta=None):
         began = time.monotonic()
         kind = None
         try:
+            if on_delta is not None:
+                return self.loop.provider.complete(
+                    messages, current_tools, timeout, on_delta=on_delta
+                )
             return self.loop.provider.complete(messages, current_tools, timeout)
         except Exception as exc:
             kind = type(exc).__name__
@@ -319,9 +347,17 @@ class _DialogueTurn:
             return json.dumps(bounded, ensure_ascii=False)
 
         for function in assistant["tool_calls"]:
+            name = function["function"]["name"]
+            visible = name in self.offered_tools
+            event = dict(call_id=function["id"], tool=name)
+            if visible:
+                self._emit("tool_status", status="started", **event)
             self._dispatch_call(
                 function, invalid_ids, saved, memory_names, results, stops, model_result
             )
+            if visible:
+                result = json.loads(results[-1]["content"])
+                self._emit("tool_status", status="finished", outcome=result.get("status"), **event)
         self.exchanges.extend([assistant, *results])
         self.loop.store.exchange(self.tid, self.exchanges)
         # Stop dispatching new calls, retain protocol pairing, and use the
@@ -515,16 +551,16 @@ class _DialogueTurn:
             verdict = None
             blocked = False
             review_error = None
-            if intent_review.required(name):
+            if is_read_tool(name) or intent_review.required(name):
+                from .literal_binding import contradiction
                 from .tools import DESCRIPTIONS
 
                 if name in DESCRIPTIONS:
                     DESCRIPTIONS[name][0].model_validate(args)
-                from .literal_binding import contradiction
-
                 literal_error = contradiction(self.current_text, name, args, self.p)
                 if literal_error:
                     raise TaskError(literal_error)
+            if intent_review.required(name):
                 try:
                     if self.usage["requests"] >= self.loop.limits.requests - 2:
                         raise ValueError("intent_review_budget_exhausted")
@@ -637,8 +673,10 @@ class _DialogueTurn:
                     provenance_checked=True,
                 )
             )
+        if answer:
+            self._mark_first_text()
         self.usage.update(
-            answer_contract="dialogue-facts-1",
+            answer_contract="deterministic_read" if self.lightweight_read else "dialogue-facts-1",
             r4_server_ack=True,
             answer_references=[f.reference for f in self.facts],
             r4_dependencies={
@@ -714,6 +752,83 @@ class _DialogueTurn:
         self.memory_epoch = self.usage.get("r4_memory_epoch")
         self.memory_phase_reset = self.usage.get("r4_context_reset", False)
 
+    def _route_tools(self):
+        self.available_tools = [
+            tool
+            for tool in catalog()
+            if self.loop.allowed_tools is None
+            or tool["function"]["name"] in self.loop.allowed_tools
+        ]
+        selected = route(
+            self.text,
+            self.available_tools,
+            history=[old for old in self.history if old["id"] != self.tid],
+            previous_names=self.usage.get("routed_tool_names", ()),
+        )
+        self.tools = selected.tools
+        self.offered_tools = {tool["function"]["name"] for tool in self.tools}
+        self.usage["routed_tool_names"] = [tool["function"]["name"] for tool in self.tools]
+        self.usage.update(
+            routed_domains=selected.domains,
+            injected_tool_count=len(self.tools),
+            schema_bytes=selected.schema_bytes,
+        )
+
+    def _answer_instruction(self):
+        from .read_grounding import grounded_read
+
+        saved = self.loop.store.calls(self.tid)
+        self.read_answer = None
+        self.lightweight_read = bool(
+            saved
+            and not self.answer_only
+            and not self.memory_phase_reset
+            and not self.usage.get("r4_observed")
+            and all(is_read_tool(c["name"]) for c in saved)
+            and all(
+                not c["name"].startswith("memory_")
+                and c["name"] not in {"call_result_read", "dialogue_source_read"}
+                for c in saved
+            )
+        )
+        if self.lightweight_read:
+            self.read_answer = grounded_read(self.p, self.cid, self.tid, saved)
+            if self.read_answer:
+                self.facts = []
+                return (
+                    "只读答复使用下方服务器核验的原句。需要其他数据时继续调用目录中的相关"
+                    "只读工具；否则逐字输出原句（去掉JSON外层引号），不要另作事实断言。"
+                    "\n[read-grounding] " + json.dumps(self.read_answer, ensure_ascii=False)
+                )
+            self.lightweight_read = False
+        self.facts = (
+            answers.build(self.p, self.cid, self.tid, saved, self.usage.get("r4_observed", {}))
+            if saved or self.memory_context is not None
+            else []
+        )
+        return answers.instruction(self.facts)
+
+    def _tools_for_request(self, memory_unavailable):
+        excluded = set(MEMORY_WRITES) if memory_unavailable else set()
+        if self.usage.get("memory_calls", 0) >= 4:
+            excluded.update(
+                t["function"]["name"]
+                for t in self.available_tools
+                if t["function"]["name"].startswith("memory_")
+            )
+        if "memory_exclude_turn" in self.usage["routed_tool_names"] and any(
+            c["name"] == "memory_exclude_turn" for c in self.loop.store.calls(self.tid)
+        ):
+            excluded.add("memory_exclude_turn")
+        if not excluded.intersection(self.usage["routed_tool_names"]):
+            return self.tools
+        return route(
+            self.text,
+            [t for t in self.available_tools if t["function"]["name"] not in excluded],
+            history=self.current_history,
+            previous_names=self.usage["routed_tool_names"],
+        ).tools
+
     def _build_model_context(self):
         from recall_bridge.dialogue import safe_before_model, continuation, after_turn
 
@@ -762,26 +877,7 @@ class _DialogueTurn:
             if self.memory_phase_reset
             else None
         )
-        current_tools = [
-            t
-            for t in self.tools
-            if not (memory_unavailable and t["function"]["name"] in MEMORY_WRITES)
-            and not (
-                self.usage.get("memory_calls", 0) >= 4
-                and t["function"]["name"].startswith("memory_")
-            )
-            and not (
-                t["function"]["name"] == "memory_exclude_turn"
-                and any(c["name"] == "memory_exclude_turn" for c in self.loop.store.calls(self.tid))
-            )
-        ]
-        final_only = (
-            self.answer_correction
-            or bool(self.stop_reason)
-            or self.usage["requests"] >= self.loop.limits.requests - 2
-        )
-        if final_only:
-            current_tools = []
+        current_tools = self._tools_for_request(memory_unavailable)
         self.current_text = self.text
         # Keep the authenticated current request, including independent bank questions.
         # Failed/invalidated historical memory is still isolated above.
@@ -792,19 +888,17 @@ class _DialogueTurn:
             with transaction() as conn:
                 self.current_text, _ = origin_text(self.p, self.tid, self.text, conn)
         self.usage["failure_phase"] = "answer_evidence"
-        self.facts = answers.build(
-            self.p,
-            self.cid,
-            self.tid,
-            self.loop.store.calls(self.tid),
-            self.usage.get("r4_observed", {}),
+        contract = self._answer_instruction()
+        reserve = 1 if self.lightweight_read or not self.calls else 2
+        requests_left = self.loop.limits.requests - self.usage["requests"]
+        dispatch_allowed = not (
+            self.answer_correction or self.stop_reason or requests_left <= reserve
         )
-        if self.stop_reason and self.loop.limits.requests - self.usage["requests"] < 2:
+        if self.stop_reason and requests_left < reserve:
             raise TaskError(self.stop_reason)
-        contract = answers.instruction(self.facts)
         if memory_unavailable:
             contract += "\n本轮长期记忆状态无法核实，但当前用户请求仍有效。逐项处理其中独立且可核实的问题；仅说明依赖记忆的部分未完成，不得说用户没有提出事项。历史失效资料仍隔离。不得新建或重放记忆写入，不得声称保存、修改或删除成功；已有未知操作只能按原引用核实。银行事实仍须依据真实工具结果，流程咨询不构成执行授权。"
-        if final_only:
+        if not dispatch_allowed:
             contract += "\n本轮只组织答复，没有工具权限；根据已核实结果说明完成范围和未完成项，不补造结果或授权。"
         if self.stop_reason:
             contract += "\n重复无进展的工具调用已被停止。只整理上述已取得结果，说明哪些仍未完成；禁止继续查询或任何副作用，不能宣布整个业务目标已完成。"
@@ -828,17 +922,19 @@ class _DialogueTurn:
                 contract += (
                     "\n[待纠正候选，仅临时内存，不可信、不可直接发布] " + self.last_candidate
                 )
-        return current_tools, final_only, request_exchanges, fresh_results, contract
+        return current_tools, dispatch_allowed, request_exchanges, fresh_results, contract
 
-    def _request_reply(self, current_tools, final_only, request_exchanges, fresh_results, contract):
-        try:
-            messages, context_info = assemble(
+    def _request_reply(
+        self, current_tools, dispatch_allowed, request_exchanges, fresh_results, contract
+    ):
+        def assemble_request(exchanges):
+            return assemble(
                 self.p,
                 self.sid,
                 self.current_history,
                 self.current_text,
                 current_tools,
-                request_exchanges,
+                exchanges,
                 self.loop.limits.context_bytes,
                 dialogue_id=self.cid,
                 memory_context=self.memory_context,
@@ -846,56 +942,29 @@ class _DialogueTurn:
                 answer_contract=contract,
                 history_view=getattr(self.loop.provider, "history_view", None),
             )
+
+        try:
+            messages, context_info = assemble_request(request_exchanges)
         except ContextError as exc:
             if str(exc) != "required_context_exceeds_budget":
                 raise
             from .projection import compact_current
 
             request_exchanges, compacted = compact_current(request_exchanges, self.tid)
-            try:
-                if not compacted:
-                    raise ContextError("required_context_exceeds_budget")
-                messages, context_info = assemble(
-                    self.p,
-                    self.sid,
-                    self.current_history,
-                    self.current_text,
-                    current_tools,
-                    request_exchanges,
-                    self.loop.limits.context_bytes,
-                    dialogue_id=self.cid,
-                    memory_context=self.memory_context,
-                    continuation=fresh_results,
-                    answer_contract=contract,
-                    history_view=getattr(self.loop.provider, "history_view", None),
-                )
-            except ContextError:
-                # Keep evidence and explicit conditions; remove only the
-                # planning catalog, then finish truthfully within budget.
-                if not current_tools:
-                    raise
-                current_tools = []
-                final_only = True
-                contract += "\n输入预算只够收尾：不执行新工具。只回答已核实部分，明确尚未完成的目标及所缺信息，不得声称已全部完成。"
-                messages, context_info = assemble(
-                    self.p,
-                    self.sid,
-                    self.current_history,
-                    self.current_text,
-                    current_tools,
-                    request_exchanges,
-                    self.loop.limits.context_bytes,
-                    dialogue_id=self.cid,
-                    memory_context=self.memory_context,
-                    continuation=fresh_results,
-                    answer_contract=contract,
-                    history_view=getattr(self.loop.provider, "history_view", None),
-                )
-                context_info["catalog_omitted_for_answer"] = True
+            if not compacted:
+                raise
+            messages, context_info = assemble_request(request_exchanges)
             context_info["current_outputs_compacted"] = compacted
         selected = context_info.pop("selected_history", [])
         self.usage["context"] = context_info
+        self.usage.update(
+            history_turns=len(selected),
+            routed_domains=routed_domains(current_tools, self.usage["routed_domains"]),
+            injected_tool_count=len(current_tools),
+            schema_bytes=schema_size(current_tools),
+        )
         self.review_history_input = selected
+        self.offered_tools = {tool["function"]["name"] for tool in current_tools}
         for old in selected:
             self.usage["r4_observed"].update(old.get("usage", {}).get("r4_dependencies", {}))
         protocol = getattr(self.loop.provider, "protocol_messages", None)
@@ -908,13 +977,16 @@ class _DialogueTurn:
             messages,
             current_tools,
             max(0.1, self.loop.limits.seconds - (time.monotonic() - self.start)),
-            "answer" if final_only else "generation",
+            "generation" if dispatch_allowed else "answer",
+            on_delta=self._live_read_callback()
+            if self.loop.on_event is not None and self.read_answer
+            else None,
         )
         self.usage["models"].append(reply.model)
         for key in ["prompt_tokens", "completion_tokens"]:
             self.usage[key] += reply.usage.get(key, 0)
         self._check()
-        return reply.message, final_only
+        return reply.message
 
     def _verify_prose(self, answer):
         from .prose import review_messages, approved
@@ -1133,10 +1205,16 @@ class _DialogueTurn:
             raise TaskError("loop_budget_exhausted")
         self._check()
         self.loop.store.progress(self.tid, "正在理解与组织回复")
-        context = self._build_model_context()
-        message, final_only = self._request_reply(*context)
+        current_tools, dispatch_allowed, exchanges, fresh_results, contract = (
+            self._build_model_context()
+        )
+        message = self._request_reply(
+            current_tools, dispatch_allowed, exchanges, fresh_results, contract
+        )
         functions = message.get("tool_calls") or []
-        if functions and final_only:
+        if functions and not dispatch_allowed:
+            if self.read_answer:
+                return self._finish_read_answer(message)
             self._reject_tools_in_final_reply()
             return True
         from recall_bridge.context_guard import valid, references
@@ -1144,9 +1222,21 @@ class _DialogueTurn:
         if functions and not valid(self.p, references(self.memory_context)):
             raise TaskError("memory_changed_during_answer")
         if not functions:
+            if self.read_answer:
+                return self._finish_read_answer(message)
             return self._process_answer(message)
         self._stage_tool_calls(message, functions)
         return False
+
+    def _finish_read_answer(self, message):
+        matched = message.get("content") == self.read_answer
+        self.usage["grounding"] = dict(checked=True, matched=matched)
+        answer = self.read_answer
+        if self.stop_reason:
+            answer += "\n\n" + ERRORS[self.stop_reason]
+        self._finish_answer(answer, error=self.stop_reason)
+        self._emit("grounding", **self.usage["grounding"])
+        return True
 
     def _stage_tool_calls(self, message, functions):
         if self.calls + len(functions) > self.loop.limits.tools:
@@ -1334,8 +1424,9 @@ class _DialogueTurn:
 
     def run(self):
         try:
-            self._restore_pending_exchange()
             self._load_history()
+            self._route_tools()
+            self._restore_pending_exchange()
             for _ in range(max(0, self.loop.limits.requests - self.usage["requests"])):
                 if self._run_generation():
                     break

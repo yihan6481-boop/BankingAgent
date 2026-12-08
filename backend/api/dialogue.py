@@ -17,7 +17,8 @@ from foundation.gateway import run
 from foundation.contracts import Call
 from dialogue.store import DialogueStore, transaction
 from dialogue.loop import DialogueLoop
-from dialogue.provider import DeepSeek
+from dialogue.provider import create_provider
+from dialogue.tool_router import telemetry
 from dialogue.tools import clean_snapshot, task_allowed
 from dialogue.projection import project, safe_text, user_text
 from dialogue.state import snapshot
@@ -36,7 +37,7 @@ async def protocol():
 
 router = APIRouter(prefix="/api/me", dependencies=[Depends(protocol)], tags=["r2-dialogue"])
 
-provider_factory = DeepSeek
+provider_factory = create_provider
 
 
 @router.get("/message-quota")
@@ -193,6 +194,7 @@ def _render_turn(t, conversation, store, p, cid, configured):
         recoverable=recoverable,
         error_code=t["error_code"],
         progress=t["progress"],
+        metadata=telemetry(t.get("usage") or {}),
         calls=calls,
         memory_operations=operations,
         query_authorizations=authorizations,
@@ -368,23 +370,15 @@ def stream_message(
     request: Request,
     p: Principal = Depends(require_principal),
 ):
-    """Real provider streaming is buffered behind the whole-answer review.
-
-    Only reviewed, redacted, owner-scoped view data crosses this transport.
-    Disconnecting never resubmits a business call; GET/same client ID recovers it.
-    """
-    import asyncio, json
+    """Deliver live turn events while the original authenticated turn runs."""
+    import asyncio
+    import json
+    from threading import Event
     from fastapi.responses import StreamingResponse
 
     refusal = message_preflight(p, session_id, cid, body)
     if refusal is not None:
         return refusal
-
-    def generate():
-        provider = provider_factory()
-        if isinstance(provider, DeepSeek):
-            provider.streaming = True
-        DialogueLoop(provider).run(p, session_id, cid, body.client_message_id, body.message)
 
     def frame(kind, **value):
         return (
@@ -398,48 +392,56 @@ def stream_message(
         )
 
     async def events():
-        # to_thread copies the authenticated contextvars used by PG/RLS. A
-        # disconnected subscriber is detached; the original bounded turn runs on.
+        event_loop = asyncio.get_running_loop()
+        queue = asyncio.Queue()
+        detached = Event()
+
+        def publish(kind, **data):
+            if not detached.is_set():
+                try:
+                    event_loop.call_soon_threadsafe(queue.put_nowait, (kind, data))
+                except RuntimeError:
+                    if not event_loop.is_closed():
+                        raise
+
+        def generate():
+            try:
+                return DialogueLoop(provider_factory(), on_event=publish).run(
+                    p, session_id, cid, body.client_message_id, body.message
+                )
+            finally:
+                publish(None)
+
+        # The worker inherits owner scope and remains bounded after a disconnect.
         work = asyncio.create_task(asyncio.to_thread(generate))
         work.add_done_callback(
             lambda future: future.exception() if not future.cancelled() else None
         )
-        yield frame("accepted", publication="reviewed_segments")
+        last_check = float("-inf")
         try:
-            while not work.done():
-                if await request.is_disconnected():
-                    return
-                await asyncio.wait({work}, timeout=8)
-                if not work.done():
+            yield frame("accepted")
+            while True:
+                try:
+                    kind, data = await asyncio.wait_for(queue.get(), timeout=8)
+                except TimeoutError:
                     await asyncio.to_thread(recheck_session, session_id)
-                    yield ": waiting for verified answer\n\n"
-            await work
+                    yield ": waiting for dialogue events\n\n"
+                    continue
+                if kind is None:
+                    break
+                if event_loop.time() - last_check >= 1:
+                    await asyncio.to_thread(recheck_session, session_id)
+                    last_check = event_loop.time()
+                yield frame(kind, **data)
+            turn = await work
             await asyncio.to_thread(recheck_session, session_id)
-            value = await asyncio.to_thread(view, p, session_id, cid)
-            turn = next(
-                (t for t in value["turns"] if t["client_message_id"] == body.client_message_id),
-                None,
+            value = await asyncio.to_thread(view_with_turn, p, session_id, cid, turn["id"])
+            yield frame(
+                "complete",
+                dialogue=value,
+                publication="reviewed_segments",
+                **telemetry(turn.get("usage") or {}),
             )
-            if turn and turn["status"] != "running":
-                # Paragraph boundaries keep Markdown, emoji, amounts and tails
-                # intact. This is post-review delivery, not token latency.
-                paragraphs = turn["answer"].split("\n\n")
-                text = ""
-                sequence = 0
-                for index, paragraph in enumerate(paragraphs):
-                    text += ("\n\n" if index else "") + paragraph
-                    sequence += 1
-                    await asyncio.to_thread(recheck_session, session_id)
-                    yield frame(
-                        "answer",
-                        sequence=sequence,
-                        text=text,
-                        done=index == len(paragraphs) - 1,
-                        publication="reviewed_segments",
-                    )
-                    if index < min(7, len(paragraphs) - 1):
-                        await asyncio.sleep(0.02)
-            yield frame("complete", dialogue=value, publication="reviewed_segments")
         except asyncio.CancelledError:
             raise
         except TaskError as exc:
@@ -454,6 +456,12 @@ def stream_message(
                 return
             refusal = await asyncio.to_thread(message_refusal, p, cid, body, exc)
             yield frame("error", **json.loads(refusal.body), status=refusal.status_code)
+        except HTTPException:
+            yield frame(
+                "error",
+                code="authentication_expired",
+                message="登录凭据已失效，请重新登录后读取原状态。",
+            )
         except Exception:
             # Details stay in the turn's classified error; never serialize an
             # exception carrying headers, tool parameters or model internals.
@@ -462,6 +470,8 @@ def stream_message(
                 code="stream_delivery_failed",
                 message="本轮回复接收未完成，请核实原轮次；不会自动重放业务。",
             )
+        finally:
+            detached.set()
 
     context = current_context()
 

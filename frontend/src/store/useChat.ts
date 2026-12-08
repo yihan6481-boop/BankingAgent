@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, ApiError } from '../api'
-import {hasSessionCredential, request} from '../api/client'
+import {hasSessionCredential} from '../api/client'
+import type {DialogueGrounding, DialogueToolStatus} from '../api/client'
 import type { Binding, DisplayResult, Json, Login, Plan, TaskAction, TaskView, UiState } from '../integrationTypes'
 import { bindingOf, sameBinding, timeline } from '../integrationTypes'
 import type { ActionError } from '../components/secureErrors'
@@ -13,6 +14,8 @@ export interface ChatMessage {
   source?: 'uploaded' | 'bank' | null
   historical?: boolean
   pending?: boolean; streaming?: boolean; interrupted?:boolean; animate?: boolean
+  tools?: DialogueToolStatus[]; grounding?: DialogueGrounding
+  recoveryBusy?: boolean
   delivery?: 'sending'|'uncertain'|'rejected'; deliveryMessage?:string
   onRetry?: () => void; onEdit?: () => void
   onResume?: () => void; onRephrase?:()=>void; answerNotice?:string; canInspect?:boolean
@@ -21,6 +24,7 @@ export interface ChatMessage {
 }
 export interface Session {
   id: string; title: string; principal: Login['principal']; expiresAt: string
+  username?: string
   draft?: string; selectedTaskId?: string; createdAt: number; messages: ChatMessage[]; state: UiState | null; valid: boolean
 }
 const KEY = 'banking-agent-ui-1.0-sessions'
@@ -33,7 +37,7 @@ function restore(): Session[] {
       .slice(0, 8).map(s => ({ ...s, messages: [], state: null, valid: true })) : []
   } catch { return [] }
 }
-export function useChat(bootstrapDialogue=false) {
+export function useChat() {
   const [sessions, setSessions] = useState<Session[]>(restore)
   const [activeId, setActiveId] = useState<string | null>(() => sessions[0]?.id ?? null)
   const [loading, setLoading] = useState(false)
@@ -50,7 +54,7 @@ export function useChat(bootstrapDialogue=false) {
   const sessionsRef = useRef(sessions)
   const uploadsBus = useRef<BroadcastChannel | null>(null)
   const uploadVersions = useRef<Record<number, number>>({})
-  const initial = useRef(false)
+  const initializedSession = useRef<string | null>(null)
   const refreshVersions = useRef<Record<string, number>>({})
   activeRef.current = activeId
   sessionsRef.current = sessions
@@ -71,7 +75,7 @@ export function useChat(bootstrapDialogue=false) {
 
   useEffect(() => {
     try { sessionStorage.setItem(KEY, JSON.stringify(sessions.filter(s => s.valid).slice(0, 8).map(s => ({
-      id: s.id, title: s.title, principal: s.principal, expiresAt: s.expiresAt, createdAt: s.createdAt,
+      id: s.id, title: s.title, principal: s.principal, username: s.username, expiresAt: s.expiresAt, createdAt: s.createdAt,
     })))) } catch { /* Tab storage unavailable; keep current in-memory session. */ }
   }, [sessions])
   const append = useCallback((sid: string, message: Omit<ChatMessage, 'id'>) => {
@@ -80,9 +84,6 @@ export function useChat(bootstrapDialogue=false) {
   const refresh = useCallback(async (sid: string) => {
     const version = (refreshVersions.current[sid] || 0) + 1
     refreshVersions.current[sid] = version
-    // New-engine refresh can restore only an empty, server-verified execution
-    // binding after worker loss. No preview or authorization is resurrected.
-    if(bootstrapDialogue)await request(`/me/dialogues`,sid)
     const [state, list] = await Promise.all([api.state(sid), api.tasks(sid)])
     // Standalone queries can clear ui-state.task; retain only the same session's
     // selected task, refreshed from the authenticated task endpoint, not queries.
@@ -102,7 +103,11 @@ export function useChat(bootstrapDialogue=false) {
         ? { ...m, task: currentTasks.get(m.task.task_id) } : m) } : s))
     if (activeRef.current === sid) setTasks(list.tasks)
     return state
-  }, [bootstrapDialogue])
+  }, [])
+  const invalidateSession = useCallback((sid: string) => {
+    setSessions(prev => prev.map(s => s.id === sid ? { ...s, valid: false, state: null, messages: [] } : s))
+    if (activeRef.current === sid) setTasks([])
+  }, [])
   const run = useCallback(async <T,>(sid: string | null, operation: () => Promise<T>, sync = true, clearError = true, source:'read'|'operation'='operation'): Promise<T | null> => {
     if (lock.current) return null
     lock.current = true
@@ -126,40 +131,39 @@ export function useChat(bootstrapDialogue=false) {
       console.debug('banking request failed', code)
       if ((!sid || activeRef.current === sid)&&(!protectedError||source==='operation')) setError(message)
       if (sid) {
-        const expired = ['unauthorized', 'credential_expired', 'session_revoked', 'session_not_found'].includes(code)
-        if (expired) setSessions(prev => prev.map(s => s.id === sid ? { ...s, valid: false, state: null, messages: [] } : s))
+        const expired = (e instanceof ApiError && e.status === 401) || ['unauthorized', 'credential_expired', 'session_revoked', 'session_not_found'].includes(code)
+        if (expired) invalidateSession(sid)
         else if (sync) {
           try { await refresh(sid) } catch { /* Preserve the original error. */ }
         }
       }
       return null
     } finally { lock.current = false; setLoading(false) }
-  }, [refresh])
+  }, [refresh, invalidateSession])
 
   useEffect(() => {
-    if (initial.current) return
-    initial.current = true
-    const sid = activeRef.current
-    if (!sid) return
-    void run(sid, async () => {
-      await refresh(sid)
+    if (lock.current || initializedSession.current === activeId) return
+    initializedSession.current = activeId
+    if (!activeId) return
+    void run(activeId, async () => {
+      await refresh(activeId)
       return true
     }, false, true, 'read')
-  }, [run, refresh])
+  }, [activeId, loading, run, refresh])
 
   const login = useCallback(async (username: string, password: string) => {
     return run(null, async () => {
       const value = await api.login(username, password)
       const s: Session = { id: value.session_id, title: '新会话', principal: value.principal,
-        expiresAt: value.credential_expires_at, createdAt: Date.now(), messages: [], state: null, valid: true }
+        username, expiresAt: value.credential_expires_at, createdAt: Date.now(), messages: [], state: null, valid: true }
       activeRef.current = s.id
+      setTasks([])
       setSessions(prev => [s, ...prev].slice(0, 8))
       setActiveId(s.id)
       setMode('analysis')
-      await refresh(s.id)
-      return true
+      return s.id
     }, false)
-  }, [run, refresh])
+  }, [run])
   const active = sessions.find(s => s.id === activeId) ?? null
   const send = useCallback(async (text: string) => {
     const sid = activeRef.current
@@ -264,11 +268,17 @@ export function useChat(bootstrapDialogue=false) {
     })
   }, [run, append])
   const selectSession = useCallback(async (sid: string) => {
-    if (lock.current) return
+    if (lock.current || !sessionsRef.current.some(s => s.id === sid && s.valid)) return null
+    if (!hasSessionCredential(sid)) { invalidateSession(sid); return null }
+    if (activeRef.current === sid) return sid
     activeRef.current = sid
-    setActiveId(sid); setTasks([]); setMode('analysis'); setError('')
-    await run(sid, () => refresh(sid), false)
-  }, [run, refresh])
+    setActiveId(sid); setTasks([]); setMode('analysis'); setError(''); setActionError(null)
+    setSessions(prev => {
+      const selected = prev.find(s => s.id === sid)
+      return selected ? [{...selected, messages: [], draft: '', state: null}, ...prev.filter(s => s.id !== sid)] : prev
+    })
+    return sid
+  }, [invalidateSession])
   const logout = useCallback(async () => {
     const sid = activeRef.current
     if (!sid) return
@@ -284,17 +294,15 @@ export function useChat(bootstrapDialogue=false) {
     const sid=activeRef.current
     if(!sid)return null
     if(!background)return run(sid,()=>refresh(sid),false,true,'read')
-    // Polling is a read, not a user operation: it must never disable/recreate
-    // the composer or clear the user's latest action error. Responses already
-    // use refreshVersions to reject stale updates after a newer request.
+    // Follow-up reads preserve the user's latest action error.
     if(lock.current||backgroundPending.current)return null
     backgroundPending.current=true
     try{return await refresh(sid)}catch(e){
-      if(e instanceof ApiError&&['unauthorized','credential_expired','session_revoked'].includes(e.code))
-        setSessions(prev=>prev.map(s=>s.id===sid?{...s,valid:false,state:null,messages:[]}:s))
+      if(e instanceof ApiError&&(e.status===401||['unauthorized','credential_expired','session_revoked'].includes(e.code)))
+        invalidateSession(sid)
       return null
     }finally{backgroundPending.current=false}
-  }, [run, refresh])
+  }, [run, refresh, invalidateSession])
   const clearMessages = useCallback(() => {
     const sid = activeRef.current
     setSessions(prev => prev.map(s => s.id === sid ? { ...s, messages: [] } : s))
@@ -309,7 +317,7 @@ export function useChat(bootstrapDialogue=false) {
   const setDraft = (draft: string) => setSessions(prev=>prev.map(s=>s.id===activeRef.current?{...s,draft}:s))
   const clearReadError=()=>{if(errorSource.current==='read'&&!uncertainErrors.current.has(activeRef.current||'')){setError('');setActionError(null)}}
   return { isBusy: () => lock.current, setDraft, sessions, activeId, active, loading, error, setError, clearReadError, actionError, setActionError, tasks, mode, setMode,
-    login, logout, send, read, analysis, createTask, confirm, verify, taskAction, selectSession, sync, run, clearMessages, invalidateUploaded }
+    login, logout, send, read, analysis, createTask, confirm, verify, taskAction, selectSession, sync, run, clearMessages, invalidateUploaded, invalidateSession }
 }
 
 export function invalidateUploadedOwner(sessions: Session[], owner: number): Session[] {

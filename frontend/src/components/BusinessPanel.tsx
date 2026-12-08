@@ -6,7 +6,7 @@ import type { useChat } from '../store/useChat'
 type Controller = ReturnType<typeof useChat>
 const TITLES: Record<string, string> = { transfer: '智能转账', card: '银行卡管理', subscription: '订阅与代扣', wealth: '模拟理财', bill: '账单分析', workflow: '跨场景任务' }
 function previousMonth() { const date = new Date(); date.setDate(1); date.setMonth(date.getMonth() - 1); return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}` }
-export function BusinessPanel({ sid, initialDomain, ctrl, onChat }: { sid: string; initialDomain: string; ctrl: Controller; onChat: () => void }) {
+export function BusinessPanel({ sid, initialDomain, ctrl, onChat, onPrepared }: { sid: string; initialDomain: string; ctrl: Controller; onChat: () => void; onPrepared: () => void }) {
   const [domain, setDomain] = useState(initialDomain)
   useEffect(()=>setDomain(initialDomain),[initialDomain])
   const [month, setMonth] = useState(previousMonth)
@@ -54,7 +54,7 @@ export function BusinessPanel({ sid, initialDomain, ctrl, onChat }: { sid: strin
   const read = async (tool: string, args: Record<string, Json> = {}) => {
     const out = await ctrl.read(tool, args)
     if (out?.error?.code === 'query_authorization_required') setPendingQuery({ tool, args })
-    else { consume(out); onChat() }
+    else if (out) { consume(out); onChat() }
   }
   const submit = async () => {
     let tool = ''; let args: Record<string, Json> = {}; let title = ''; let domains = [domain]
@@ -83,7 +83,7 @@ export function BusinessPanel({ sid, initialDomain, ctrl, onChat }: { sid: strin
       plan.steps[1].depends_on = ['report']
       if (condition) plan.steps[1].condition = { source_step_id: 'report', field_path: 'data.total_spending', operator: 'lt', value: Number(threshold) }
     }
-    if (await ctrl.createTask(plan)) onChat()
+    if (await ctrl.createTask(plan)) onPrepared()
   }
   const cardSelect = <label className="block">银行卡<select aria-label="选择银行卡" className="field mt-1 w-full" value={card} onChange={e => setCard(e.target.value)} disabled={ctrl.loading}>
     <option value="">请选择</option>{cards.map(c => <option value={c.card_id} key={c.card_id}>{c.bank_name} · {c.masked_card_number} · 余额 {c.balance.toFixed(2)} 元</option>)}</select></label>
@@ -92,12 +92,13 @@ export function BusinessPanel({ sid, initialDomain, ctrl, onChat }: { sid: strin
   const valid = (domain === 'transfer' || domain === 'workflow') ? !!card && !!recipient && validMoney && (domain !== 'workflow' || !!month && (!condition || threshold.trim() !== '' && Number.isFinite(Number(threshold)) && Number(threshold) >= 0)) :
     domain === 'card' ? !!card && (cardAction === 'lost' || /^(?:0|[1-9][0-9]*)(?:\.[0-9]{1,2})?$/.test(limit) && Number(limit) > 0) :
     domain === 'subscription' ? !!subscription : domain === 'wealth' ? validMoney && (wealthAction === 'purchase' ? !!card && !!product : !!holding) : false
-  return <div className="mobile-page business-page space-y-4">
-    <div className="flex justify-between items-center"><h2 className="font-semibold">{TITLES[domain]}</h2><button className="secondary" disabled={ctrl.loading} onClick={() => void load()}>刷新选项</button></div>
+  return <div className="mobile-page business-page space-y-4" aria-busy={ctrl.loading}>
+    <div className="flex justify-between items-center"><h2 className="font-semibold">{TITLES[domain]}</h2><button className="secondary" disabled={ctrl.loading} onClick={() => void load()}>{ctrl.loading?'处理中…':'刷新选项'}</button></div>
     {optionsError&&<p className="task-notice" role="status">{optionsError}</p>}
     <select aria-label="业务类别" className="field w-full" value={domain} onChange={e => { setDomain(e.target.value); setPendingQuery(null) }} disabled={ctrl.loading}>{Object.entries(TITLES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
     {pendingQuery && <section className="rounded-xl bg-amber-50 p-3 space-y-2"><p className="text-xs">订阅与代扣查询需要明确授权；授权前不会展示数据。</p><button className="primary" disabled={ctrl.loading} onClick={async () => {
-      const q = pendingQuery; setPendingQuery(null); const out = await ctrl.read(q.tool, q.args, true); consume(out)
+      const out = await ctrl.read(pendingQuery.tool, pendingQuery.args, true)
+      if (out?.status === 'success') { consume(out); setPendingQuery(null); if(out.result?.kind!=='subscription_list')onChat() }
     }}>授权本次订阅查询</button><button className="secondary ml-2" onClick={() => setPendingQuery(null)} disabled={ctrl.loading}>取消查询</button></section>}
     {(domain === 'bill' || domain === 'workflow') && <label className="block">查询月份<input aria-label="查询月份" type="month" value={month} onChange={e => setMonth(e.target.value)} className="field mt-1 w-full" disabled={ctrl.loading} /></label>}
     {domain === 'bill' && <div className="grid grid-cols-2 gap-2">
@@ -126,7 +127,8 @@ export function BusinessPanel({ sid, initialDomain, ctrl, onChat }: { sid: strin
         <button className="secondary" disabled={ctrl.loading || !product || !product2 || product === product2} onClick={async () => { await ctrl.analysis('compare_wealth_products', { product_ids: [Number(product), Number(product2)] }); onChat() }}>对比所选产品</button>
         <button className="secondary" disabled={ctrl.loading || !product} onClick={async () => { await ctrl.analysis('explain_wealth_suitability', { product_id: Number(product), ...(card ? { card_id: Number(card) } : {}), ...(validMoney ? { amount } : {}) }); onChat() }}>解释适当性</button>
       </div></details></>}
-    {domain !== 'bill' && <button className="primary w-full" disabled={ctrl.loading || !valid} onClick={() => void submit()}>生成任务并查看预览</button>}
+    {domain !== 'bill' && !valid && <p className="field-note">{domain==='subscription'?'授权查询后选择要取消的订阅。':'填写必选项后可核对办理预览。'}</p>}
+    {domain !== 'bill' && <button className="primary w-full" disabled={ctrl.loading || !valid} onClick={() => void submit()}>{ctrl.loading?'正在处理…':'生成任务并查看预览'}</button>}
     <p className="text-xs text-slate-400">本页使用模拟银行数据。生成预览后请核对参数，完成必要验证并明确确认。</p>
   </div>
 }

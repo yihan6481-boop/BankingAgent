@@ -31,7 +31,7 @@ export function SecureActionCard({ sid, state, busy, actionError, onConfirm, onV
   const hint = secureErrorHint(actionError)
   const errorNeedsReRead = !!actionError && (RE_READ_ERRORS.has(actionError.code) || actionError.code === 'pending_action_expired')
   const errorNeedsFactor = !!actionError && FACTOR_ERRORS.has(actionError.code)
-  const canConfirm = !busy && !previewExpired && !needsCode && ['none', 'verified'].includes(view.state) && !unsupported
+  const canConfirm = !previewExpired && !needsCode && ['none', 'verified'].includes(view.state) && !unsupported
   const submitCode = () => {
     if (busy || !/^[0-9]{6}$/.test(code) || !challenge || unsupported || !view.canVerify) return
     const value = code; setCode('')
@@ -68,7 +68,7 @@ export function SecureActionCard({ sid, state, busy, actionError, onConfirm, onV
       <p className="text-xs text-slate-500">{view.hint} 剩余尝试 {challenge!.attempts_remaining} 次。</p>
       <input aria-label="验证码" autoComplete="one-time-code" inputMode="numeric" maxLength={6} value={code} disabled={busy}
         onChange={e => setCode(e.target.value.replace(/[^0-9]/g, ''))} placeholder="六位验证码" className="field w-full" />
-      <button disabled={busy || !/^[0-9]{6}$/.test(code) || !view.canVerify} onClick={submitCode} className="primary w-full">验证本次操作</button>
+      <button disabled={busy || !/^[0-9]{6}$/.test(code) || !view.canVerify} onClick={submitCode} className="primary w-full">{busy?'正在处理…':'验证本次操作'}</button>
       <p className="text-xs text-slate-500">动态码被使用过或已过期时，请等待下一个动态码；系统不会自动连续重试。</p>
     </div>}
     {(view.state === 'expired' || view.state === 'ended' || unsupported) && !previewExpired && <div className="secure-error" role="status">
@@ -84,7 +84,7 @@ export function SecureActionCard({ sid, state, busy, actionError, onConfirm, onV
       </> : <p className="text-xs text-slate-600">点击确认即明确授权上方这一次操作。</p>}
       <div className="flex gap-2">
         <button className="primary flex-1" disabled={busy || previewExpired || (!!preview.confirmation_phrase && phrase.trim() !== preview.confirmation_phrase)}
-          onClick={() => { const text = preview.confirmation_phrase ? phrase.trim() : '确认'; setPhrase(''); void onConfirm(binding, text) }}>确认执行当前操作</button>
+          onClick={() => { const text = preview.confirmation_phrase ? phrase.trim() : '确认'; setPhrase(''); void onConfirm(binding, text) }}>{busy?'正在处理…':'确认执行当前操作'}</button>
         <button className="secondary" disabled={busy} onClick={() => void onCancel(secure.task)}>取消任务</button>
       </div>
     </div>}

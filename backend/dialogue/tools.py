@@ -397,12 +397,8 @@ def clean_snapshot(p, value):
     return value
 
 
-def execute(name, args, p, sid):
-    from security.tool_guard import guarded_tool_call
-
-    # Server-owned catalog classification; neither model text nor arguments
-    # can request a write as a half-open probe. Nested legacy calls share guard.
-    reads = (
+def is_read_tool(name):
+    return name in (
         READS
         | PAYMENT_READ_NAMES
         | {
@@ -426,6 +422,10 @@ def execute(name, args, p, sid):
             "memory_operation",
         }
     )
+
+
+def execute(name, args, p, sid):
+    from security.tool_guard import guarded_tool_call
     from execution.sessions import session_lock
     from security.support import assert_new_automation
 
@@ -433,7 +433,7 @@ def execute(name, args, p, sid):
         if name != "human_service_request":
             assert_new_automation(sid)
         return guarded_tool_call(
-            name, lambda: _execute_guarded(name, args, p, sid), read_only=name in reads
+            name, lambda: _execute_guarded(name, args, p, sid), read_only=is_read_tool(name)
         )
 
 

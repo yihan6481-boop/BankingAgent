@@ -1,7 +1,4 @@
-"""Function calling with bounded nonstreaming or buffered provider SSE.
-
-Provider deltas (including opaque reasoning/tool arguments) never reach the UI.
-"""
+"""Bounded chat completions and provider text callbacks."""
 
 from dataclasses import dataclass
 from collections import OrderedDict
@@ -10,23 +7,44 @@ import json
 import os
 import time
 from threading import RLock
+from urllib.parse import urlsplit
 import httpx
 from .budget import Budget
+from .mock_provider import MockLLMProvider
 
 
 def model_settings():
     return (
         os.getenv("LLM_API_KEY") or os.getenv("OPENAI_API_KEY"),
-        (os.getenv("LLM_BASE_URL") or os.getenv("OPENAI_BASE_URL") or "").rstrip("/"),
+        (
+            os.getenv("LLM_BASE_URL") or os.getenv("OPENAI_BASE_URL") or "https://api.openai.com/v1"
+        ).rstrip("/"),
         os.getenv("LLM_MODEL") or os.getenv("OPENAI_MODEL"),
     )
 
 
+def model_enabled():
+    return os.getenv("BA_LLM_DISABLED") != "1" and os.getenv("BA091_LLM_ACCESS") != "disabled"
+
+
+def _valid_settings(key, base, model):
+    try:
+        url = urlsplit(base)
+        return bool(
+            model
+            and url.hostname
+            and url.scheme in {"https", "http"}
+            and not (url.username or url.password or url.query or url.fragment)
+            and (key or url.hostname in {"localhost", "127.0.0.1", "::1"})
+        )
+    except ValueError:
+        return False
+
+
 def model_configured():
-    return (
-        os.getenv("BA_LLM_DISABLED") != "1"
-        and os.getenv("BA091_LLM_ACCESS") != "disabled"
-        and all(model_settings())
+    return model_enabled() and (
+        os.getenv("LLM_PROVIDER", "").strip().lower() == "mock"
+        or _valid_settings(*model_settings())
     )
 
 
@@ -151,11 +169,25 @@ def parse_response(data):
         raise ModelError("model_protocol_invalid") from None
 
 
-class DeepSeek:
-    def __init__(self, budget=None):
+class OpenAICompatibleProvider:
+    def __init__(self, budget=None, *, reasoning_effort=None):
         self.budget = budget or Budget()
         self.conversation = None
         self.streaming = False
+        self.key, self.base, self.model = model_settings()
+        self.reasoning_effort = reasoning_effort or (
+            os.getenv("LLM_REASONING_EFFORT") or os.getenv("OPENAI_REASONING_EFFORT")
+        )
+        self.host = (
+            urlsplit(self.base).hostname
+            if _valid_settings(self.key, self.base, self.model)
+            else None
+        )
+        thinking = os.getenv("LLM_THINKING")
+        self.thinking = thinking == "enabled" or (
+            self.host == "api.deepseek.com" and thinking is None
+        )
+        self.send_thinking_option = self.host == "api.deepseek.com" or thinking == "enabled"
 
     def bind_conversation(self, cid):
         self.conversation = cid
@@ -164,11 +196,15 @@ class DeepSeek:
         self.turn_generation = (turn_id, generation)
 
     def validate_pending(self, turn_id, slot, message):
+        if not self.thinking:
+            return
         from .protocol import attach
 
         attach(self.conversation, turn_id, slot, message)
 
     def retain_protocol(self, turn_id, slot, public_message, model_message):
+        if not self.thinking:
+            return
         from .protocol import retain
 
         generation = getattr(self, "turn_generation", (None, None))[1]
@@ -182,6 +218,8 @@ class DeepSeek:
         )
 
     def protocol_messages(self, messages, selected_history, turn_id, exchanges):
+        if not self.thinking:
+            return messages
         # The existing assembler already chose complete public turns. Attach
         # provider-only fields AFTER selection, without changing those choices.
         from .protocol import attach
@@ -216,6 +254,8 @@ class DeepSeek:
 
     def history_view(self, turn):
         """Expired old transport becomes a labelled server history, never fake CoT."""
+        if not self.thinking:
+            return turn
         from .protocol import attach
 
         try:
@@ -250,11 +290,13 @@ class DeepSeek:
                 protocol_history_degraded=str(exc),
             )
 
-    def _read_completion_stream(self, client, base, key, payload, start, request_timeout, data):
+    def _read_completion_stream(
+        self, client, headers, payload, start, request_timeout, data, on_delta
+    ):
         with client.stream(
             "POST",
-            base + "/chat/completions",
-            headers={"Authorization": "Bearer " + key},
+            self.base + "/chat/completions",
+            headers=headers,
             json=payload,
         ) as response:
             if response.status_code != 200:
@@ -293,6 +335,8 @@ class DeepSeek:
                             if not isinstance(delta[field], str):
                                 raise ModelError("model_protocol_invalid")
                             message[field] += delta[field]
+                    if on_delta is not None and delta.get("content"):
+                        on_delta(delta["content"])
                     for part in delta.get("tool_calls") or []:
                         index = part.get("index")
                         if not isinstance(index, int) or not 0 <= index < 12:
@@ -320,20 +364,12 @@ class DeepSeek:
                 message["tool_calls"] = [calls[i] for i in sorted(calls)]
             data["choices"] = [{"message": message, "finish_reason": finish}]
 
-    def complete(self, messages, tools, timeout):
-        if (
-            os.environ.get("BA_LLM_DISABLED") == "1"
-            or os.environ.get("BA091_LLM_ACCESS") == "disabled"
-        ):
+    def complete(self, messages, tools, timeout, *, on_delta=None):
+        if not model_enabled():
             raise ModelError("model_disabled")
-        key, base, model = model_settings()
-        if (
-            not key
-            or not model
-            or base not in {"https://api.deepseek.com", "https://api.deepseek.com/v1"}
-        ):
+        if not _valid_settings(self.key, self.base, self.model):
             raise ModelError("model_configuration_invalid")
-        if any(
+        if self.thinking and any(
             m.get("role") == "assistant" and not isinstance(m.get("reasoning_content"), str)
             for m in messages
         ):
@@ -345,24 +381,29 @@ class DeepSeek:
             .get("content", "")
             .startswith(("banking-intent-review-1", "你是最终答复语义核对器"))
         )
-        payload = dict(
-            model=model,
-            messages=messages,
-            tools=tools,
-            tool_choice="auto",
-            stream=False,
-            max_tokens=1536 if review else 16384,
-            thinking={"type": "disabled" if review else "enabled"},
+        payload = dict(model=self.model, messages=messages, stream=False)
+        token_field = (
+            "max_completion_tokens"
+            if self.host == "api.openai.com" and self.model.startswith(("gpt-5", "o1", "o3", "o4"))
+            else "max_tokens"
         )
-        if not review:
-            payload["reasoning_effort"] = "high"
-        streaming = self.streaming and not review
+        payload[token_field] = 1536 if review else 16384
+        if tools:
+            payload.update(tools=tools, tool_choice="auto")
+        if self.send_thinking_option:
+            payload["thinking"] = {
+                "type": "enabled" if self.thinking and not review else "disabled"
+            }
+        if self.reasoning_effort and not review:
+            payload["reasoning_effort"] = self.reasoning_effort
+        streaming = (self.streaming or on_delta is not None) and not review
         if streaming:
             payload.update(stream=True, stream_options={"include_usage": True})
         reservation = self.budget.reserve(payload)
         start = time.monotonic()
         data = None
         error = None
+        headers = {"Authorization": "Bearer " + self.key} if self.key else {}
         try:
             request_timeout = min(120, max(0.1, timeout))
             with httpx.Client(
@@ -370,16 +411,14 @@ class DeepSeek:
                 trust_env=False,
             ) as client:
                 if streaming:
-                    # Assemble only in private memory; settle the same existing
-                    # paid reservation, even if the stream fails partway.
-                    data = {"model": model, "choices": []}
+                    data = {"model": self.model, "choices": []}
                     self._read_completion_stream(
-                        client, base, key, payload, start, request_timeout, data
+                        client, headers, payload, start, request_timeout, data, on_delta
                     )
                 else:
                     response = client.post(
-                        base + "/chat/completions",
-                        headers={"Authorization": "Bearer " + key},
+                        self.base + "/chat/completions",
+                        headers=headers,
                         json=payload,
                     )
                     if response.status_code != 200:
@@ -388,7 +427,11 @@ class DeepSeek:
                         raise ModelError("model_response_too_large")
                     data = response.json()
             reply = parse_response(data)
-            if not review and not isinstance(reply.message.get("reasoning_content"), str):
+            if (
+                self.thinking
+                and not review
+                and not isinstance(reply.message.get("reasoning_content"), str)
+            ):
                 raise ModelError("thinking_reasoning_missing")
             return reply
         except httpx.TimeoutException:
@@ -405,3 +448,12 @@ class DeepSeek:
             raise
         finally:
             self.budget.settle(reservation, data, time.monotonic() - start, error)
+
+
+DeepSeek = OpenAICompatibleProvider
+
+
+def create_provider():
+    if os.getenv("LLM_PROVIDER", "").strip().lower() == "mock":
+        return MockLLMProvider()
+    return OpenAICompatibleProvider()
