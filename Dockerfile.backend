@@ -1,0 +1,22 @@
+FROM python:3.11-slim-bookworm
+
+ENV PYTHONPATH=/app/backend \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    TZ=Asia/Shanghai
+WORKDIR /app
+
+COPY requirements.txt requirements-postgres.txt ./
+COPY backend/requirements.txt backend/requirements.txt
+RUN python -m pip install --no-cache-dir -r requirements.txt \
+    && useradd --uid 10001 --create-home banking \
+    && install -d -o banking -g banking /demo-state
+
+COPY backend/ backend/
+COPY tools/ tools/
+COPY frontend/dist/ frontend/dist/
+COPY manual/bill_vision_review.html manual/
+USER banking
+
+ENTRYPOINT ["python", "-X", "utf8", "-m"]
+CMD ["uvicorn", "api.app:app", "--host", "0.0.0.0", "--port", "8000"]

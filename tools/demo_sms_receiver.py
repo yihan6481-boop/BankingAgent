@@ -21,6 +21,7 @@ attempts = {}
 PORT = 8022
 SERVER_MODE = False
 SERVER_ORIGIN = None
+COMPOSE_MODE = False
 
 
 def base():
@@ -92,7 +93,7 @@ async def boundary(request, call_next):
     trusted_server = SERVER_MODE and request.scope.get("deployment_proxy_verified") is True
     local = (
         not SERVER_MODE
-        and request.client.host in {"127.0.0.1", "::1"}
+        and (COMPOSE_MODE or request.client.host in {"127.0.0.1", "::1"})
         and request.headers.get("host") in {f"127.0.0.1:{PORT}", f"localhost:{PORT}", "testserver"}
     )
     if not allowed() or not (trusted_server or local):
@@ -204,8 +205,10 @@ if __name__ == "__main__":
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, choices=[8022, 8034], default=8022)
+    parser.add_argument("--compose", action="store_true", help="Listen inside the demo container")
     args = parser.parse_args()
     PORT = args.port
+    COMPOSE_MODE = args.compose
     if base().is_relative_to(ROOT):
         raise ValueError("receiver_state_must_be_external")
     if not allowed():
@@ -214,4 +217,10 @@ if __name__ == "__main__":
         )
     import uvicorn
 
-    uvicorn.run(app, host="127.0.0.1", port=PORT, access_log=False)
+    uvicorn.run(
+        app,
+        host="0.0.0.0" if COMPOSE_MODE else "127.0.0.1",
+        port=PORT,
+        access_log=False,
+        proxy_headers=False,
+    )

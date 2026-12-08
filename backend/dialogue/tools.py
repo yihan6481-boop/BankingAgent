@@ -667,6 +667,8 @@ def _execute_guarded(name, args, p, sid):
             return scoped_result
     result = _execute(name, args, p, sid)
     if scope:
+        cid, tid, call_id = scope
+        s = DialogueStore()
         try:
             remember(p, cid, tid, call_id, name, args, result)
         except Exception:

@@ -6,7 +6,7 @@ import secrets
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from build_info import loaded_build
@@ -203,6 +203,8 @@ async def task_error_handler(request: Request, exc: TaskError):
 
 @app.get("/", include_in_schema=False)
 def root():
+    if os.getenv("BA_DEMO_SERVE_ROOT") == "1" and (_ui_dist / "index.html").is_file():
+        return FileResponse(_ui_dist / "index.html")
     return {"backend_version": BACKEND_VERSION, "docs": "/docs"}
 
 

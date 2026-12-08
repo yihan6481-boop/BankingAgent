@@ -6,8 +6,8 @@ requires-python = ">=3.11"
 [tool.ruff]
 target-version = "py311"
 line-length = 100
-include = ["backend/**/*.py", "tools/**/*.py", "tests/**/*.py"]
-src = ["backend", "tools", "tests"]
+include = ["backend/**/*.py", "tools/**/*.py", "tests/**/*.py", "eval/**/*.py"]
+src = ["backend", "tools", "tests", "eval"]
 
 [tool.ruff.lint]
 select = ["E9", "E701", "E702", "E703", "F63", "F7", "F82"]

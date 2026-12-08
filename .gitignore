@@ -20,6 +20,7 @@ coverage/
 *.sqlite*
 *.log
 *.jsonl
+!/eval/dataset.jsonl
 logs/
 evidence/
 evaluation/

@@ -11,6 +11,9 @@
 !tools/demo_sms_receiver.py
 !tools/demo_sms_receiver.html
 !tools/run_integrated.py
+!tools/seed_demo.py
+!requirements.txt
+!requirements-postgres.txt
 !manual/
 !manual/bill_vision_review.html
 !deploy/

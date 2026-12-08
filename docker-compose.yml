@@ -1,0 +1,90 @@
+name: banking-agent-demo
+
+x-app: &app
+  image: banking-agent-demo:local
+  build:
+    context: .
+    dockerfile: Dockerfile.backend
+  init: true
+
+x-demo: &demo
+  BA_ENV: dev
+  BA_DEPLOYMENT_MODE: demo
+  BA_SMS_PROVIDER: mock
+  BA_PAYMENT_AUTH_ENABLED: "1"
+  BA_MOBILE_STATE_DIR: /demo-state
+  BA_DEMO_SMS_DIR: /demo-state/sms
+  BA_PAYMENT_AUTH_KEY_FILE: /demo-state/payment.key
+  BA091_TOTP_MASTER_KEY_FILE: /demo-state/totp.key
+  BA_PG_DSN: postgresql://banking_runtime:compose-runtime@postgres/banking_demo
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_DB: banking_demo
+      POSTGRES_PASSWORD: compose-postgres
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, postgres, -d, banking_demo]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  seed:
+    <<: *app
+    command: [tools.seed_demo]
+    environment:
+      <<: *demo
+      BA_DEMO_ADMIN_DSN: postgresql://postgres:compose-postgres@postgres/banking_demo
+      BA_PG_MIGRATION_DSN: postgresql://banking_migrator:compose-migrator@postgres/banking_demo
+    volumes:
+      - demo-state:/demo-state
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  backend:
+    <<: *app
+    environment:
+      <<: *demo
+      BA_ENV: ${BA_ENV:-dev}
+      BA091_AUTH_MODE: secure
+      BA_PAYMENT_AUTH_ENABLED: ${BA_PAYMENT_AUTH_ENABLED:-1}
+      BA_DEMO_SERVE_ROOT: "1"
+      LLM_PROVIDER: ${LLM_PROVIDER:-mock}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4.1-mini}
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - demo-state:/demo-state
+    depends_on:
+      seed:
+        condition: service_completed_successfully
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  sms:
+    <<: *app
+    command: [tools.demo_sms_receiver, --compose]
+    environment:
+      BA_DEPLOYMENT_MODE: demo
+      BA_SMS_PROVIDER: mock
+      BA_MOBILE_STATE_DIR: /demo-state
+    ports:
+      - "127.0.0.1:8022:8022"
+    volumes:
+      - demo-state:/demo-state
+    depends_on:
+      seed:
+        condition: service_completed_successfully
+
+volumes:
+  postgres-data:
+  demo-state:
