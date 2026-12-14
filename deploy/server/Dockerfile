@@ -14,7 +14,6 @@ COPY frontend/dist /app/frontend/dist
 COPY manual/bill_vision_review.html /app/manual/bill_vision_review.html
 COPY deploy/server /app/deploy/server
 COPY deploy/r4/model_gateway.py /app/deploy/r4/model_gateway.py
-COPY SERVER_VERSION.json /app/SERVER_VERSION.json
 USER 10001:10001
 ENTRYPOINT ["python","-X","utf8","tools/server_entry.py"]
 

@@ -3,11 +3,17 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <title>银行智能助手</title>
-    <script type="module" crossorigin src="/ui/assets/index-BQTE6kS1.js"></script>
-    <link rel="stylesheet" crossorigin href="/ui/assets/index-CnB9CZ59.css">
+    <title>银行智能助手 · BankingAgent</title>
+    <script>
+      try {
+        var t = localStorage.getItem('banking-agent-theme');
+        if (t === 'dark' || t === 'light') document.documentElement.dataset.theme = t;
+      } catch (e) {}
+    </script>
+    <script type="module" crossorigin src="/ui/assets/index-E1nTHzIf.js"></script>
+    <link rel="stylesheet" crossorigin href="/ui/assets/index-D2Ase-FS.css">
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root"></div>
   </body>
 </html>

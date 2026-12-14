@@ -1,6 +1,5 @@
 # Explicit runtime build context. Package staging applies the same whitelist.
 **
-!SERVER_VERSION.json
 !backend/
 !backend/**
 !frontend/
