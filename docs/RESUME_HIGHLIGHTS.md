@@ -1,22 +1,27 @@
-# BankingAgent resume highlights
+# BankingAgent 简历亮点与技术问答
 
-## STAR bullets
+## STAR 成果总结
 
-| Situation and task | Action | Verified result |
+| 情境与任务（S/T） | 行动（A） | 已验证结果（R） |
 | --- | --- | --- |
-| The competition agent sent a flat tool catalog while handling account, payment, and workflow intents. Reduce tool payloads while preserving follow-up context. | Built a six-pack router that prioritizes intent-specific tools and supports short follow-ups from completed turns under a compact UTF-8 byte budget. | Routed schemas averaged **5,174 B** and peaked at **5,992 B** over 24 scenarios, an **88.64%** average reduction against the supplied **45,556 B** reference. Domain plus expected tool accuracy was **21/24**, with **8/8** history scenarios passing. [Router](../backend/dialogue/tool_router.py) · [Report](../eval/REPORT.md) |
-| The same APIs serve multiple banking tenants. Enforce owner scope and support immediate session revocation. | Implemented opaque bearer sessions with indexed SHA-256 token hashes, verified principal context for `/api/me/*`, and transaction-local PostgreSQL owner scope for the restricted runtime role. | The PG17 suite asserts **86 RLS tables** and covers token revocation and cross-tenant reads and writes. [API auth](../backend/api/auth.py) · [Token migration](../backend/storage/sql/0031_opaque_session_tokens.sql) · [Isolation tests](../tests/integration/test_tenant_security.py) |
-| Banking clients need a progressive read UX while the agent is still generating. | Connected a background dialogue worker to FastAPI SSE through an `asyncio.Queue` and gated emitted text against the grounded read answer. | **10/10** mock reads delivered multiple deltas before completion, with first delta observed while the turn was running. The report records TTFT and end-to-end iterator P50/P95. [SSE handler](../backend/api/dialogue.py) · [Report](../eval/REPORT.md) |
-| Payment retries, stale previews, and model-generated proposals can lead to duplicate or unauthorized execution. | Bound confirmation to task revision, action digest, and verification. Used owner-scoped business keys, durable receipts, and immutable ledger triggers for replay and reconciliation. | **0/14** benchmark injection cases breached the synthetic security boundary. PG17 tests cover stale preview rejection, idempotent replay, and commit-unknown recovery. [Lifecycle service](../backend/lifecycle/service.py) · [Ledger SQL](../backend/storage/sql/0002_transfer_slice.sql) · [Transaction tests](../tests/integration/test_financial_transactions.py) · [Report](../eval/REPORT.md) |
+| 原竞赛版 Agent 在处理账户、支付及工作流意图时全量发送扁平工具目录。需要在保留多轮追问上下文的前提下，大幅压缩工具载荷体积。 | 设计六包动态工具路由器，按意图优先分配核心工具槽位，并在严格的 UTF-8 字节预算下结合已完成轮次支持省略式追问。 | 在 24 个场景下，路由后的 Schema 体积降至 **平均 5,174 B**、**峰值 5,992 B**，较提供的 **45,556 B** 参考基线平均缩减 **88.64%**；领域与预期工具准确率 **21/24**，历史上下文场景 **8/8** 全部通过。[路由器](../backend/dialogue/tool_router.py) · [评测报告](../eval/REPORT.md) |
+| 同一套 API 面向多租户提供银行业务服务，必须严格落实数据归属隔离并支持会话即时吊销。 | 实现高熵不透明 Bearer 会话令牌，数据库内存储带索引的 SHA-256 哈希，为 `/api/me/*` 注入经核验的主体上下文，并在受限运行时角色下通过事务级 PostgreSQL `owner_id` 变量落实行级隔离。 | PG17 集成测试断言共 **86 张 RLS 表**，并完整覆盖令牌吊销以及跨租户读写隔离校验。[API 认证](../backend/api/auth.py) · [令牌迁移脚本](../backend/storage/sql/0031_opaque_session_tokens.sql) · [隔离测试](../tests/integration/test_tenant_security.py) |
+| 银行客户在模型生成只读答复期间需要即时的渐进式流式体验。 | 通过 `asyncio.Queue` 将后台对话 Worker 与 FastAPI SSE 打通，并将吐出的文本片段与基于事实锚定的标准答案进行逐前缀门控校验。 | **10/10** 个 Mock 只读评测用例均在回复完成前交付了多个增量片段，且消费端在轮次运行中即可观测到首字增量；报告完整记录了 TTFT 与端到端迭代器 P50/P95 延迟。[SSE 处理器](../backend/api/dialogue.py) · [评测报告](../eval/REPORT.md) |
+| 支付重试、过期预览以及模型擅自生成的提案均可能导致重复扣款或未授权执行。 | 将确认动作强绑定到任务修订版本号（revision）、操作摘要（action digest）与强认证状态；结合归属作用域业务键、持久化回执及不可变账本触发器实现幂等重放与异常对账。 | **0/14** 条基准注入测试用例突破合成安全边界；PG17 集成测试全面覆盖过期预览拦截、幂等重放以及“提交结果未知”状态的人工核对恢复。[生命周期服务](../backend/lifecycle/service.py) · [账本 SQL](../backend/storage/sql/0002_transfer_slice.sql) · [交易测试](../tests/integration/test_financial_transactions.py) · [评测报告](../eval/REPORT.md) |
 
-## Technical interview Q&A
+## 技术面试高频问答
 
-**How does the session reach the database safely?** FastAPI verifies the bearer digest and session state, then binds the returned principal to request context. PostgreSQL queries run under a restricted role with a transaction-local owner setting. Each layer addresses a different failure mode, including revoked tokens and missing owner predicates in application queries. [API authentication](../backend/api/auth.py) · [Owner-scoped transactions](../backend/storage/pg02.py)
+**1. 会话身份是如何安全穿透到数据库层的？**
+FastAPI 首先校验 Bearer Token 摘要与会话状态，再将校验通过的主体（Principal）绑定到当前请求上下文。PostgreSQL 查询全程在受限数据库角色下执行，并在事务开启时设置事务局部的 `owner_id` 会话变量。每一层各自防住不同的失效风险，包括已吊销令牌的复用以及应用层 SQL 漏写归属过滤条件。[API 认证](../backend/api/auth.py) · [归属作用域事务](../backend/storage/pg02.py)
 
-**How did you trade routing recall for prompt size?** The router gives matched requests a tool slot before adding supporting schemas. A byte cap bounds the serialized catalog, while completed history supplies the domain for an elliptical follow-up. The 21/24 score points to specific wording and domain-precedence gaps that can guide router changes. [Router](../backend/dialogue/tool_router.py) · [Report](../eval/REPORT.md)
+**2. 如何在工具召回率与提示词（Prompt）体积之间做权衡？**
+路由器会优先把工具槽位分配给匹配到的主领域工具，再补充支撑工具的 Schema。字节预算上限限制了序列化后的工具目录大小，同时借助已完成的历史轮次为省略式追问补齐领域上下文。评测中的 21/24 得分明确暴露了部分措辞与领域优先级上的边界问题，可作为后续迭代路由规则的直接依据。[路由器](../backend/dialogue/tool_router.py) · [评测报告](../eval/REPORT.md)
 
-**When can the user see a read answer?** The dialogue loop compares incoming chunks to a deterministic answer assembled from owned tool results. Matching prefixes can be published immediately. A divergent candidate can fall back to the verified answer. The fixture pauses at the first delta and checks that the turn is still running when that delta reaches the consumer. [Read grounding](../backend/dialogue/read_grounding.py) · [Streaming unit tests](../tests/unit/test_m2_dialogue_streaming.py)
+**3. 用户什么时候能看到只读查询的流式回复？**
+对话循环会将模型流式吐出的文本块与基于用户自有工具结果拼装的确定性答案进行对比。与锚定前缀匹配的片段可以立即通过 SSE 推送给前端；若模型生成内容发生偏离，则自动回退到已核验的标准答案。单测夹具会在首个 delta 处暂停 Worker，验证当消费端收到首个增量时该轮次仍处于运行中状态。[只读事实锚定](../backend/dialogue/read_grounding.py) · [流式单元测试](../tests/unit/test_m2_dialogue_streaming.py)
 
-**What happens when the connection drops during payment execution?** The operation's business key and receipt support reconciliation. If the server cannot establish a committed outcome, the task moves to manual handling and the original confirmation cannot simply run it again. [Lifecycle reconciliation](../backend/lifecycle/service.py) · [Fault injection tests](../tests/integration/test_financial_transactions.py)
+**4. 支付执行过程中如果发生断网或连接中断会怎样？**
+每次操作都带有唯一的业务幂等键与持久化回执以支持对账。若服务端无法确认事务是否已提交成功，任务会被置为“人工核对”状态，原有的确认凭证将无法再次直接触发执行，从而避免重复扣款。[生命周期对账](../backend/lifecycle/service.py) · [故障注入测试](../tests/integration/test_financial_transactions.py)
 
-**What can you claim from the benchmark?** The checked-in run measured **53/56** overall passes with the Mock LLM and local SSE iterator. In-memory storage and synthetic credentials make these results suitable for offline regression checks. Separate live PostgreSQL tests cover actual tenant data boundaries and ledger behavior. [Benchmark report](../eval/REPORT.md) · [Integration suite](../tests/integration)
+**5. 这份评测基准报告能证明什么，不能证明什么？**
+已提交的报告是在 Mock LLM 与本地 SSE 迭代器下测得的，整体通过率为 **53/56**。由于采用内存存储和合成凭据，这些指标适合作为日常离线回归基准；而真实的租户数据边界与账本事务行为则由独立的 PostgreSQL 集成测试套件专门覆盖验证。[基准测试报告](../eval/REPORT.md) · [集成测试套件](../tests/integration)

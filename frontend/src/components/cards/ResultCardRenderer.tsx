@@ -9,10 +9,10 @@ import { formatYuan, formatPct, formatDate, riskName, riskColor, transferRiskCol
 
 function Card({ title, badge, children }: { title: string; badge?: string; children: ReactNode }) {
   return (
-    <div className="rounded-2xl bg-white shadow-card px-4 py-3 border border-slate-100">
-      <div className="flex items-center justify-between mb-2">
+    <div className="rounded-2xl bg-white shadow-card px-4 py-3.5 border border-slate-100">
+      <div className="flex items-center justify-between gap-2 mb-2.5">
         <h4 className="text-sm font-semibold text-slate-800">{title}</h4>
-        {badge && <span className="text-[11px] px-2 py-0.5 rounded-full bg-webank-50 text-webank-600">{badge}</span>}
+        {badge && <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-webank-50 text-webank-600">{badge}</span>}
       </div>
       {children}
     </div>
@@ -71,7 +71,7 @@ function TransactionList({ items,onSelect }: { items: TransactionItem[];onSelect
       <summary className="cursor-pointer text-sm text-slate-600">查看逐笔账单</summary>
       <div className="divide-y divide-slate-50">
         {items.map((t) => (
-          <div key={t.transaction_id} className="flex items-center justify-between gap-2 py-2">{onSelect&&<button type="button" className="shrink-0 text-xs" aria-label={`查看交易${t.transaction_id}`} onClick={()=>onSelect(t.transaction_id)}>详情</button>}
+          <div key={t.transaction_id} className="flex items-center justify-between gap-2 py-2.5">{onSelect&&<button type="button" className="text-button shrink-0 text-xs" aria-label={`查看交易${t.transaction_id}`} onClick={()=>onSelect(t.transaction_id)}>详情</button>}
             <div className="min-w-0 flex-1">
               <div className="text-sm text-slate-800">{t.merchant}</div>
               <div className="text-[11px] text-slate-400">{t.event_at?new Date(t.event_at).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):formatDate(t.date)+'（仅日期）'} · {t.time_source==='demo_rule_v2'?'演示规则时间 · ':''}{t.category} · 尾号{t.card_last_four} · 已入账 · 编号{t.transaction_id}</div>
@@ -92,7 +92,7 @@ function CardList({ items }: { items: CardItem[] }) {
     <Card title="我的银行卡" badge={`${items.length} 张`}>
       <div className="space-y-2">
         {items.map((c) => (
-          <div key={c.card_id} className="rounded-xl bg-gradient-to-br from-webank-500 to-webank-700 text-white px-3 py-2.5">
+          <div key={c.card_id} className="rounded-xl text-white px-4 py-3" style={{ background: 'var(--card-hero-bg)' }}>
             <div className="flex justify-between items-center">
               <span className="text-sm font-medium">{c.bank_name}</span>
               <span className="text-xs opacity-80">{c.status === 'normal' ? '正常' : c.status === 'lost' ? '已挂失' : '冻结'}</span>
