@@ -14,11 +14,6 @@ export function normalizePhone(text: string): string | null {
   return compact
 }
 
-export function phoneIsBoundElsewhere(_contacts: Contact[], _recipientId: number, _phone: string): boolean {
-  // Masked suffixes cannot establish full-phone equality. Server checks it.
-  return false
-}
-
 export function contactFormErrors(input: { display_name: string; phone: string; requirePhone?: boolean }): string[] {
   const errors: string[] = []
   if (input.display_name.trim().length > 100) errors.push('备注名最多 100 字。')

@@ -10,7 +10,7 @@ include = ["backend/**/*.py", "tools/**/*.py", "tests/**/*.py", "eval/**/*.py"]
 src = ["backend", "tools", "tests", "eval"]
 
 [tool.ruff.lint]
-select = ["E9", "E701", "E702", "E703", "F63", "F7", "F82"]
+select = ["E9", "E701", "E702", "E703", "F63", "F7", "F82", "F401", "F841"]
 
 [tool.ruff.format]
 quote-style = "double"

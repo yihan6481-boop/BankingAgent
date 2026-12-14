@@ -3,23 +3,21 @@
 from api.auth import SessionID, recheck_session, require_principal
 from contextlib import aclosing
 from typing import Literal
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Body
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Body
 from pydantic import Field
 from contracts import StrictModel
 from security.schemas import Principal
 from security.service import get_security_services
-from lifecycle.store import TaskStore, TaskError
+from lifecycle.store import TaskError
 from lifecycle.views import task_response
 from lifecycle.application import perform
 from lifecycle.models import RevisionRequest, TaskConfirmRequest
 from execution.sessions import session_for, session_lock
-from foundation.gateway import run
-from foundation.contracts import Call
 from dialogue.store import DialogueStore, transaction
 from dialogue.loop import DialogueLoop
 from dialogue.provider import create_provider
 from dialogue.tool_router import telemetry
-from dialogue.tools import clean_snapshot, task_allowed
+from dialogue.tools import task_allowed
 from dialogue.projection import project, safe_text, user_text
 from dialogue.state import snapshot
 from security.totp import independent_protocol

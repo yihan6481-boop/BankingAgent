@@ -106,7 +106,7 @@ def checked_result(call, p, cid, tid):
     )
     data = dict(value.get("data") or {})
     stamp = data.pop("queried_at", None)
-    historical = data.pop("historical", None)
+    data.pop("historical", None)
     try:
         parsed = model.model_validate(data).model_dump(mode="json")
         if not stamp or datetime.fromisoformat(stamp).tzinfo is None:

@@ -1,7 +1,7 @@
 """Mobile views and explicit simulated external destinations; reuse old writes."""
 
 from api.auth import SessionID, require_principal
-from datetime import date, datetime
+from datetime import datetime
 import uuid
 from typing import Literal
 from fastapi import Depends, Query

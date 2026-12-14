@@ -1,17 +1,12 @@
 """Synchronous bounded pool and explicit transaction ownership."""
 
-from contextlib import contextmanager
-from dataclasses import dataclass
-from uuid import UUID
-
 import psycopg
 from psycopg.conninfo import conninfo_to_dict
-from psycopg.pq import TransactionStatus
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool, PoolClosed, PoolTimeout
 
 from .config import PostgresConfig
-from .errors import Code, StorageError, controlled_error
+from .errors import Code, StorageError
 
 
 class SafeConnection(psycopg.Connection):
@@ -38,32 +33,6 @@ def connect(config: PostgresConfig):
         )
     except psycopg.Error:
         raise StorageError(Code.UNAVAILABLE) from None
-
-
-@dataclass(frozen=True)
-class TrustedTestContext:
-    """Internal fixture context ONLY; never construct from HTTP/model arguments.
-
-    Not an authentication mechanism. PG-02 must replace this with an adapter
-    from the server's verified principal. No public endpoint consumes this type.
-    """
-
-    owner_id: UUID
-
-    def __post_init__(self):
-        if type(self.owner_id) is not UUID:
-            raise StorageError(Code.CONTEXT)
-
-
-@dataclass(frozen=True)
-class UnitOfWork:
-    connection: psycopg.Connection
-
-    @property
-    def core(self):
-        from .repositories import CoreRepository
-
-        return CoreRepository(self.connection)
 
 
 def assert_runtime_role(connection):
@@ -136,30 +105,3 @@ class PostgresStore:
 
     def __exit__(self, *_):
         self.close()
-
-    @contextmanager
-    def uow(self, context: TrustedTestContext, *, readonly_snapshot=False):
-        if type(context) is not TrustedTestContext:
-            raise StorageError(Code.CONTEXT)
-        phase = "acquire"
-        try:
-            with self._pool.connection(timeout=self.config.acquire_timeout) as connection:
-                with connection.transaction():
-                    phase = "body"
-                    if readonly_snapshot:
-                        connection.execute(
-                            "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
-                        )
-                    connection.execute(
-                        "SELECT set_config('banking.owner_id', %s, true)", (str(context.owner_id),)
-                    )
-                    yield UnitOfWork(connection)
-                    # PostgreSQL can otherwise silently ROLLBACK a failed
-                    # transaction when a caller catches an inner SQL exception.
-                    if connection.info.transaction_status != TransactionStatus.INTRANS:
-                        raise StorageError(Code.ABORTED)
-                    phase = "commit"
-        except (PoolClosed, PoolTimeout):
-            raise StorageError(Code.UNAVAILABLE) from None
-        except psycopg.Error as error:
-            raise controlled_error(error, committing=phase == "commit") from None

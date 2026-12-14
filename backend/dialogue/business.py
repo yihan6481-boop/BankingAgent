@@ -14,7 +14,6 @@ from lifecycle.models import (
     RollbackRequest,
 )
 from execution.sessions import session_for
-from execution.tool_registry import ToolRisk
 
 WRITES = {
     "report_card_lost",

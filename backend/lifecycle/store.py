@@ -1,4 +1,4 @@
-"""SQLite snapshots, CAS and recoverable leases on the existing bank database."""
+"""PostgreSQL snapshots, CAS and recoverable leases on the existing bank database."""
 
 from __future__ import annotations
 

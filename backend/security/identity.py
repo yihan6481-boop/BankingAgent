@@ -66,9 +66,6 @@ class IdentityService:
             raise ValueError("now_provider 必须返回带时区的 datetime")
         return value.replace(microsecond=0)
 
-    def _password_hasher(self, password):
-        return hash_password(password, self.config.password_hash_iterations)
-
     # -------------------------------------------------------------- helpers
     @staticmethod
     def _principal_from_row(row) -> Principal:
@@ -114,34 +111,6 @@ class IdentityService:
             ).fetchone()
         return self._principal_from_row(row) if row is not None else None
 
-    def resolve_principal(self, session_id) -> Principal | None:
-        """Server-side principal for a session; ``None`` if unusable/expired."""
-        binding = self.get_session(session_id)
-        if binding is None or binding.revoked:
-            return None
-        if binding.credential_expires_at <= self._now():
-            return None
-        if binding.protocol == "v2":
-            with read_connection() as connection:
-                active = connection.execute(
-                    "SELECT 1 FROM credentials c JOIN principals p ON p.principal_id=c.principal_id "
-                    "WHERE c.credential_id=%s AND c.principal_id=%s AND c.revoked=0 AND p.status='active'",
-                    (binding.credential_id, binding.principal_id),
-                ).fetchone()
-            if active is None:
-                return None
-        principal = self.get_principal(binding.principal_id)
-        if principal is None:
-            return None
-        return principal.model_copy(update={"credential_id": binding.credential_id})
-
-    def touch_session(self, session_id):
-        with write_transaction() as connection:
-            connection.execute(
-                "UPDATE auth_sessions SET last_seen_at = %s WHERE session_id = %s",
-                (self._now().isoformat(), session_id),
-            )
-
     def revoke_session(self, session_id):
         with write_transaction() as connection:
             connection.execute(
@@ -160,19 +129,6 @@ class IdentityService:
                 "WHERE session_id=%s AND consumed=0",
                 (self._now().isoformat(), session_id),
             )
-
-    def assert_session_owner(self, session_id, principal: Principal):
-        """A session must belong to the principal that presents it."""
-        binding = self.get_session(session_id)
-        if binding is None:
-            raise IdentityError("session_not_found", "会话不存在或后端已重启")
-        if binding.revoked:
-            raise IdentityError("session_revoked", "会话已失效，请重新登录")
-        if binding.principal_id != principal.principal_id:
-            raise IdentityError("session_principal_mismatch", "该会话不属于当前登录身份")
-        if binding.credential_expires_at <= self._now():
-            raise IdentityError("credential_expired", "访问凭据已过期，请重新登录")
-        return binding
 
     def legacy_demo_principal(self):
         raise IdentityError("legacy_demo_disabled", "legacy_demo_disabled")

@@ -6,8 +6,6 @@ from hashlib import sha256
 from pathlib import Path
 from uuid import uuid4
 import json, os, secrets
-from pydantic import BaseModel, ConfigDict
-from typing import Literal
 from lifecycle.store import TaskError, TaskStore
 from storage.pg02 import current_context, store, verified_owned_session, principal_scope
 from security.redaction import redact

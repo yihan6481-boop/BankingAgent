@@ -93,10 +93,13 @@ def check_connection(connection, context, write):
 
 @contextmanager
 def transaction(principal, write=False):
-    from storage.config import pg02_enabled
+    from database import require_postgres
+    from storage.errors import StorageError
 
-    if not pg02_enabled():
-        raise PaymentError("payment_pg_required", "缴费单据功能仅支持PostgreSQL", 409)
+    try:
+        require_postgres()
+    except StorageError as exc:
+        raise PaymentError("payment_pg_required", "缴费单据功能仅支持PostgreSQL", 409) from exc
     from storage.pg02 import current_context, read_snapshot, store, fault
 
     context = current_context()

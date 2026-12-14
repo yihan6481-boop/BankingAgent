@@ -114,9 +114,6 @@ class StrongAuthProvider:
 
     method: str = MOCK_OTP_METHOD
 
-    def generate_code(self, length: int) -> str:  # pragma: no cover - interface
-        raise NotImplementedError
-
     def delivery_hint(self, principal: Principal) -> str:  # pragma: no cover
         raise NotImplementedError
 
@@ -133,14 +130,6 @@ class MockOTPProvider(StrongAuthProvider):
     def __init__(self, inbox=None, code_provider=None):
         self._inbox = inbox
         self._code_provider = code_provider
-
-    def generate_code(self, length: int) -> str:
-        if self._code_provider is not None:
-            value = str(self._code_provider(length)).strip()
-            if len(value) != length or not value.isdigit():
-                raise ValueError("注入的 OTP provider 必须返回固定长度数字")
-            return value
-        return "".join(str(secrets.randbelow(10)) for _ in range(length))
 
     def delivery_hint(self, principal: Principal) -> str:
         return f"模拟验证码通道（{principal.display_name}）"
@@ -521,51 +510,6 @@ class StrongAuthService:
         return self._view_from_row(fresh)
 
     # ------------------------------------------------------------ consume
-    def consume_verified_challenge(
-        self,
-        connection,
-        principal: Principal,
-        session_id: str,
-        challenge_id: str,
-        action: str,
-        action_digest: str,
-        now: datetime,
-    ):
-        """Atomically consume a verified challenge inside the caller's write tx.
-
-        Returns the ``verified_at`` timestamp.  Raises when the challenge is not
-        in the ``verified`` state, does not belong to the principal/session, is
-        bound to a different action digest, or has already been consumed.
-        """
-        row = connection.execute(
-            "SELECT * FROM security_challenges WHERE challenge_id = %s",
-            (challenge_id,),
-        ).fetchone()
-        if row is None or row["principal_id"] != principal.principal_id:
-            raise StrongAuthError("challenge_not_found", "验证挑战不存在")
-        if row["session_id"] != session_id:
-            raise StrongAuthError("challenge_session_mismatch", "该验证挑战不属于当前会话")
-        if row["action"] != action:
-            raise StrongAuthError("challenge_action_mismatch", "验证挑战绑定的操作不一致")
-        if row["action_digest"] != action_digest:
-            raise StrongAuthError("challenge_parameter_changed", "操作参数已变化，原验证挑战失效")
-        if row["status"] != "verified":
-            if row["status"] == "consumed":
-                raise StrongAuthError("challenge_already_used", "该验证挑战已被使用")
-            raise StrongAuthError("challenge_not_verified", "验证挑战尚未通过校验")
-        if datetime.fromisoformat(row["expires_at"]) <= now:
-            connection.execute(
-                "UPDATE security_challenges SET status = 'expired' WHERE challenge_id = %s",
-                (challenge_id,),
-            )
-            raise StrongAuthError("challenge_expired", "验证挑战已过期")
-        connection.execute(
-            "UPDATE security_challenges SET status = 'consumed', consumed_at = %s "
-            "WHERE challenge_id = %s AND status = 'verified'",
-            (now.isoformat(), challenge_id),
-        )
-        return datetime.fromisoformat(row["verified_at"]) if row["verified_at"] else now
-
     # ------------------------------------------------------------ lock view
     def _strong_auth_lock_until(self, user_id):
         from .restrictions import SecurityRestrictions

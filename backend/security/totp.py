@@ -20,7 +20,6 @@ from cryptography.fernet import Fernet, InvalidToken
 from .audit import AuditChain, AuditRecorder
 from .db import read_connection, write_transaction
 from .strong_auth import StrongAuthService, StrongAuthError
-from .schemas import ChallengePublicView
 
 independent_protocol = ContextVar("independent_strong_auth", default=False)
 INTERVAL = 30

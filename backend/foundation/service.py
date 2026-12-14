@@ -10,7 +10,7 @@ from lifecycle.store import TaskError
 log = logging.getLogger(__name__)
 
 
-from .contracts import Call, feedback, classify
+from .contracts import feedback, classify
 from .drafts import GoalStore, public, merge, normalized, inspect
 
 
@@ -378,10 +378,6 @@ def _run_draft_operation(
     if op == "query.execute":
         if value["kind"] != "query":
             raise TaskError("invalid_reference_kind")
-        from storage.config import pg02_enabled
-
-        if not pg02_enabled():
-            raise TaskError("query_backend_unsupported")
         from .queries import execute
 
         return execute(p, value)

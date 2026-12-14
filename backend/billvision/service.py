@@ -5,12 +5,11 @@ from datetime import datetime, timezone
 import hashlib
 import json
 from uuid import uuid4
-from .models import Candidate, Recognition, ReviewedRow, Query, QueryResult
+from .models import Candidate, Recognition, ReviewedRow, QueryResult
 from image_input import VisionError, decode_image
 
 
 def Jsonb(value):
-    # PostgreSQL remains optional for the original SQLite application.
     from psycopg.types.json import Jsonb as PGJsonb
 
     return PGJsonb(value)
@@ -62,10 +61,13 @@ def digest(document_id, revision, rows):
 
 @contextmanager
 def transaction(principal, write=False):
-    from storage.config import pg02_enabled
+    from database import require_postgres
+    from storage.errors import StorageError
 
-    if not pg02_enabled():
-        raise VisionError("billvision_pg_required", "上传账单功能仅支持PostgreSQL", 409)
+    try:
+        require_postgres()
+    except StorageError as exc:
+        raise VisionError("billvision_pg_required", "上传账单功能仅支持PostgreSQL", 409) from exc
     from storage.pg02 import current_context, store, read_snapshot, fault
 
     ctx = current_context()
@@ -555,18 +557,3 @@ def read_tool(args, principal=None):
         )
     except VisionError as exc:
         return dict(success=False, error_code=exc.code, message=exc.message)
-
-
-def format_answer(data):
-    if not data["records"]:
-        return "该过滤范围没有已确认上传记录；不能据此判断实际消费为零。未与银行流水合并。"
-    t = data["totals"]
-
-    def yuan(n):
-        return f"{n // 100}.{n % 100:02d}"
-
-    return (
-        f"上传图片中已确认记录：购买支出{yuan(t['purchase_expense_cents'])}元，其他支出{yuan(t['other_expense_cents'])}元；"
-        f"退款单列{yuan(t['refund_cents'])}元，其他收入{yuan(t['income_cents'])}元。"
-        f"未计入收支{t['excluded_count']}条（非成功或非CNY）。不是整月完整账单，未与银行流水合并。"
-    )

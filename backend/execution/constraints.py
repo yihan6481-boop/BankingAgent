@@ -67,13 +67,6 @@ def coerce_constraints(constraints: Iterable[Any] | None) -> list[SimpleConstrai
     return result
 
 
-def _safe_existing(constraints: Iterable[Any] | None) -> list[SimpleConstraint]:
-    try:
-        return coerce_constraints(constraints)
-    except (ValidationError, TypeError, ValueError):
-        return []
-
-
 def _caps(
     constraints: Iterable[SimpleConstraint],
 ) -> list[Decimal]:

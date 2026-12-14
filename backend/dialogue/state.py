@@ -2,7 +2,7 @@
 
 from datetime import datetime, timezone
 from foundation.snapshot import resolve, TERMINAL
-from foundation.drafts import GoalStore, public
+from foundation.drafts import GoalStore
 from .projection import project
 from .store import DialogueStore
 

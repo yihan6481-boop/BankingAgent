@@ -14,8 +14,6 @@ from decimal import Decimal
 from pydantic import ValidationError
 
 from database import get_connection
-from transfer_service import TRANSFER_ID_PATTERN
-from wealth_service import ORDER_ID_PATTERN
 
 from execution.constraints import check_amount, merge_amount_constraints
 from security.result_guard import contains_sensitive_result
@@ -344,9 +342,9 @@ class PlanValidator:
                         "retractable_query_requires_chat",
                         "上传账单请直接在聊天查询，不复制到持久任务。",
                     )
-        from storage.config import pg02_enabled, PG02_SUPPORTED_TOOLS
+        from storage.config import PG02_SUPPORTED_TOOLS
 
-        if pg02_enabled() and any(
+        if any(
             name not in PG02_SUPPORTED_TOOLS
             for name in [*plan.contract.requested_tools, *(s.tool_name for s in plan.steps)]
         ):

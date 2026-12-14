@@ -4,12 +4,11 @@ from copy import deepcopy
 import json
 import logging
 from uuid import uuid4
-from typing import Literal
 
 from pydantic import Field, ValidationError
 from contracts import StrictModel
 from contracts.arguments import TransferMoneyArguments
-from data_query import QueryPlan, QueryBatch, verified_execute
+from data_query import QueryPlan
 from lifecycle.store import db, digest, TaskError
 
 log = logging.getLogger(__name__)

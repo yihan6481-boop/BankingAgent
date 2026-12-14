@@ -28,7 +28,7 @@ import re
 import secrets
 from datetime import datetime
 
-from .db import read_connection, write_transaction
+from .db import write_transaction
 from .schemas import AuditRecord
 
 
@@ -312,42 +312,3 @@ def record_write_audit(
         error_code=error_code,
         detail=detail,
     )
-
-
-class WriteAuditContext:
-    """Lightweight view of the caller's audit context for the services."""
-
-    __slots__ = (
-        "action",
-        "task_id",
-        "step_id",
-        "policy_version",
-        "permission_level",
-        "decision_id",
-        "challenge_id",
-        "strong_auth_method",
-        "reason_codes",
-    )
-
-    def __init__(
-        self,
-        action: str,
-        *,
-        task_id: str | None = None,
-        step_id: str | None = None,
-        policy_version: str | None = None,
-        permission_level: str | None = None,
-        decision_id: str | None = None,
-        challenge_id: str | None = None,
-        strong_auth_method: str | None = None,
-        reason_codes: list[str] | None = None,
-    ):
-        self.action = action
-        self.task_id = task_id
-        self.step_id = step_id
-        self.policy_version = policy_version
-        self.permission_level = permission_level
-        self.decision_id = decision_id
-        self.challenge_id = challenge_id
-        self.strong_auth_method = strong_auth_method
-        self.reason_codes = list(reason_codes or [])

@@ -1,8 +1,9 @@
-"""从 SQLite 查询交易流水并完成账单统计（V0.7.0：按归属范围隔离）。"""
+"""从 PostgreSQL 查询交易流水并完成账单统计（V0.7.0：按归属范围隔离）。"""
 
 from storage.errors import StorageError
 from datetime import datetime
 
+from card_service import card_exists
 from database import get_connection
 from storage.financial_reads import financial_read
 from utils import cents_to_yuan, make_result
@@ -21,22 +22,10 @@ def _is_valid_month(month):
     return parsed_month.strftime("%Y-%m") == month
 
 
-def _card_exists(connection, card_id, scope):
-    if card_id is None:
-        return True
-    return (
-        connection.execute(
-            "SELECT 1 FROM cards WHERE card_id = %s AND owner_id = %s",
-            (card_id, scope),
-        ).fetchone()
-        is not None
-    )
-
-
 def _validate_query(connection, month, card_id, scope):
     if not _is_valid_month(month):
         return make_result(False, "月份格式错误，请使用 YYYY-MM 格式")
-    if not _card_exists(connection, card_id, scope):
+    if not card_exists(connection, card_id, scope):
         return make_result(False, "指定的银行卡不存在")
     return None
 

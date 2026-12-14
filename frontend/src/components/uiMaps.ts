@@ -1,15 +1,4 @@
-import type { UiStatus, UiErrorCode } from '../types'
-
-export const STATUS_META: Record<UiStatus, { label: string; tone: string }> = {
-  ready: { label: '就绪', tone: 'text-gray-600 bg-gray-100' },
-  need_info: { label: '需补充信息', tone: 'text-amber-700 bg-amber-100' },
-  need_confirmation: { label: '待确认', tone: 'text-webank-700 bg-webank-100' },
-  executing: { label: '执行中', tone: 'text-sky-700 bg-sky-100' },
-  success: { label: '成功', tone: 'text-emerald-700 bg-emerald-100' },
-  cancelled: { label: '已取消', tone: 'text-gray-600 bg-gray-100' },
-  expired: { label: '已过期', tone: 'text-rose-700 bg-rose-100' },
-  failed: { label: '失败', tone: 'text-rose-700 bg-rose-100' },
-}
+import type { UiErrorCode } from '../types'
 
 export const ERROR_HINT: Record<UiErrorCode, string> = {
   interaction_expired: '该操作确认已过期，请重新发起。',

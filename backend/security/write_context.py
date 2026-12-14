@@ -15,7 +15,7 @@ from __future__ import annotations
 import secrets
 from datetime import datetime
 
-from .audit import AuditChain, AuditFailure, AuditRecorder, record_write_audit
+from .audit import AuditFailure, record_write_audit
 from .execution import (
     AUTHORIZATION_REQUIRED_MESSAGE,
     AuthorizationError,
@@ -199,7 +199,7 @@ def mark_verified(data):
 
 
 def owner_scope(principal: Principal | None) -> int:
-    from .config import DEMO_USER_ID, LEGACY_DEMO_USER_ID
+    from .config import LEGACY_DEMO_USER_ID
 
     if principal is None:
         # 无登录的 V1 Demo 走隔离的 legacy demo owner scope（0）。

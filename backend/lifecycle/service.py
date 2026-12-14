@@ -9,7 +9,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
-from execution.constraints import check_amount, merge_amount_constraints
+from execution.constraints import check_amount
 from contracts.workflow import (
     TaskState,
     TaskStepState,
@@ -22,7 +22,6 @@ from contracts.workflow import (
 from execution.tool_registry import build_default_registry, ToolRisk
 from execution.tool_router import ToolRouter
 from lifecycle.workflow import WorkflowEngine, PlanValidator, TOOL_DOMAINS
-from database import get_connection
 from security.execution import AuthorizationError
 from .models import DurableTask, Operation
 from .store import TaskError, TaskStore, digest, now, db
@@ -50,15 +49,13 @@ def fault(point):
 
 def engine():
     tools = registry()
-    from storage.config import pg02_enabled
+    from database import require_postgres
+    from security.service import get_security_services
 
-    if pg02_enabled():
-        from security.service import get_security_services
-
-        return WorkflowEngine(
-            tools, ToolRouter(tools), now_provider=get_security_services().now_provider
-        )
-    return WorkflowEngine(tools, ToolRouter(tools))
+    require_postgres()
+    return WorkflowEngine(
+        tools, ToolRouter(tools), now_provider=get_security_services().now_provider
+    )
 
 
 def registry():
@@ -408,9 +405,7 @@ def capture_workflow(session):
     }.get(task.status, "active")
     if scope.due_wait:
         scope.record.status = "waiting"
-    from storage.config import pg02_enabled as enabled
-
-    if enabled() and any(op.state == "unknown" for op in scope.record.operations.values()):
+    if any(op.state == "unknown" for op in scope.record.operations.values()):
         scope.record.status = "manual"
         scope.record.reason = "提交状态未知，需要核查原请求键的PG回执"
     if task.current_step_id and task.status == "waiting_confirmation":
@@ -571,14 +566,6 @@ def session_operation(session, *, fresh=False):
         active_scope.reset(ctx)
 
 
-def executing_step(scope):
-    task = scope.session.current_task
-    step_id = (
-        task.current_step_id if task and task.task_id == scope.record.task.task_id else "operation"
-    )
-    return step_id, scope.record.operations[step_id]
-
-
 def prepare_write(context, arguments):
     scope = active_scope.get()
     if not scope:
@@ -655,9 +642,7 @@ def record_commit(connection, context, result):
     scope = active_scope.get()
     if not scope or not scope.record:
         assert_transaction(connection, context)
-        from storage.config import pg02_enabled
-
-        if pg02_enabled() and context.action in {
+        if context.action in {
             "report_card_lost",
             "set_daily_limit",
             "cancel_subscription",
@@ -707,9 +692,7 @@ def record_commit(connection, context, result):
             raise AuthorizationError("stale_preview", "订单参数与实际执行操作不一致")
     if WorkflowEngine._contains_sensitive_result(result):
         raise AuthorizationError("authorization_required", "执行回执包含敏感字段")
-    from storage.config import pg02_enabled
-
-    if pg02_enabled() and binding.action in {
+    if binding.action in {
         "report_card_lost",
         "set_daily_limit",
         "cancel_subscription",
@@ -860,7 +843,7 @@ def reconcile(record):
                 ):
                     op.state = "unknown"
                 else:
-                    # Receipt was committed in the same SQLite transaction as the business order/state.
+                    # Receipt was committed in the same PostgreSQL transaction as the business order/state.
                     step.result = ToolResult(
                         status="success", data=result["data"], message=result["message"]
                     )
@@ -874,7 +857,7 @@ def reconcile(record):
                 raise TaskError("invalid_storage", "已完成写操作缺少事务回执")
             elif op.state == "inflight":
                 # All six local write tools require an atomic receipt. Absence after lease acquisition
-                # proves that their SQLite transaction did not commit; unsupported provenance is unknown.
+                # proves that their PostgreSQL transaction did not commit; unsupported provenance is unknown.
                 op.state = "ready"
             if op.state == "unknown":
                 unresolved = True

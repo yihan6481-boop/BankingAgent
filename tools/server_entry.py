@@ -1,7 +1,7 @@
 """Unique server entry: --component bank|sms|gateway|memory; no initialization."""
 
 from pathlib import Path
-import argparse, json, os, sys
+import argparse, os, sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "backend"), str(ROOT / "tools")]

@@ -6,18 +6,13 @@ No model-call, worker, resume or safe-operation code reserves a new admission.
 """
 
 from datetime import datetime, timedelta, timezone
-from contextvars import ContextVar
 from zoneinfo import ZoneInfo
-import hashlib
-from uuid import uuid4
-from psycopg.types.json import Jsonb
 from lifecycle.store import TaskError
 from storage.pg02 import current_context
 from .store import transaction
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 LIMIT = 200
-legacy_admitted = ContextVar("legacy_llm_admitted", default=False)
 
 
 def now():
@@ -91,54 +86,3 @@ def admit(c, client_id, input_hash, *, cid=None, tid=None, legacy_reference=None
 def status():
     with transaction() as c:
         return summary(c)
-
-
-def legacy_begin(client_id, text):
-    hashed = hashlib.sha256(text.encode()).hexdigest()
-    with transaction() as c:
-        lock(c)
-        old = existing(c, client_id)
-        if old:
-            if old["input_hash"] != hashed or not old["legacy_reference"]:
-                raise TaskError("client_message_conflict", status=409)
-            if old["legacy_response"] is None:
-                raise TaskError(
-                    "message_outcome_unknown",
-                    "原消息已接纳，结果尚未核实；请查询原任务状态，不能自动重发。",
-                    status=409,
-                )
-            return old["legacy_response"]
-        admit(c, client_id, hashed, legacy_reference="legacy_" + uuid4().hex)
-    return None
-
-
-def legacy_finish(client_id, response):
-    with transaction() as c:
-        c.execute(
-            "UPDATE pg02.daily_message_admissions SET legacy_response=%s WHERE owner_uuid=core.require_owner() AND client_message_id=%s AND legacy_reference IS NOT NULL",
-            (Jsonb(response), client_id),
-        )
-
-
-def legacy_call(client_id, text, callback):
-    """Preserve the old endpoint's envelope/status, never replay uncertain work."""
-    import json
-    from fastapi.responses import JSONResponse
-
-    client_id = client_id or "legacy_" + uuid4().hex
-    saved = legacy_begin(client_id, text)
-    if saved is not None:
-        return JSONResponse(saved["content"], status_code=saved["http_status"])
-    token = legacy_admitted.set(True)
-    try:
-        response = callback()
-    finally:
-        legacy_admitted.reset(token)
-    if isinstance(response, JSONResponse):
-        content = json.loads(response.body)
-        status_code = response.status_code
-    else:
-        content = response.model_dump(mode="json")
-        status_code = 200
-    legacy_finish(client_id, dict(content=content, http_status=status_code))
-    return response

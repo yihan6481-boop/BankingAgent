@@ -161,7 +161,6 @@ export const realApi = {
       '/me/analysis/read', sid, 'POST', { tool, arguments: args }),
   createTask: (sid: string, plan: Plan, binding?:import('../components/phoneResolution').PhoneBinding) => request<SecureTask>(binding?`${me}/mobile/phone-transfer`:`${me}/tasks`, sid, 'POST', binding?{plan,binding}:{plan}),
   tasks: (sid: string) => request<{ tasks: TaskView[] }>(`${me}/tasks`, sid),
-  task: (sid: string, tid: string) => request<SecureTask>(taskPath(tid), sid),
   act: (sid: string, task: TaskView, action: TaskAction, values: Record<string, unknown> = {}) =>
     request<SecureTask>(`${taskPath(task.task.task_id)}/${action}`, sid, 'POST', { ...values, revision: task.revision }),
   confirm: (binding: Binding, text: string) => request<SecureTask>(
@@ -173,7 +172,6 @@ export const realApi = {
       binding.sessionId, 'POST', { code, task_id: binding.taskId, revision: binding.revision, preview_id: binding.previewId })
     throw new ApiError('unsupported_authentication_method', '此验证方式已停用，请同步任务并使用当前安全验证方式。')
   },
-  factor: (sid: string) => request<Factor>(`${me}/factor`, sid),
   enroll: (sid: string, password: string) => request<{ otpauth_uri: string; expires_at: string }>(`${me}/factor/enroll`, sid, 'POST', { password }),
   confirmFactor: (sid: string, code: string) => request<Factor>(`${me}/factor/confirm`, sid, 'POST', { code }),
   audit: (sid: string, tid: string) => request<{ records: Json[]; truncated: boolean }>(`${taskPath(tid)}/audit`, sid),

@@ -205,7 +205,7 @@ def before_model(p, history, text, *, recall_context=None):
     store = Store()
     with transaction() as c:
         space, ready = store.output_ready(p, c)
-        excluded = {r["origin_ref"] for r in c.execute("SELECT origin_ref FROM recall.exclusions")}
+        c.execute("SELECT origin_ref FROM recall.exclusions").fetchall()
     from .context_guard import history_view, valid, references
 
     filtered = history_view(p, history)

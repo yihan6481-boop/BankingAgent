@@ -17,7 +17,7 @@ from uuid import UUID
 import psycopg
 from psycopg.pq import TransactionStatus
 
-from .config import PostgresConfig, pg02_enabled as enabled, PG02_SUPPORTED_TOOLS as SUPPORTED_TOOLS
+from .config import PostgresConfig, PG02_SUPPORTED_TOOLS as SUPPORTED_TOOLS
 from .errors import Code, StorageError, CommitUnknown, controlled_error
 from .postgres import PostgresStore
 

@@ -16,20 +16,18 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from .audit import AuditChain, AuditRecorder, record_write_audit, sanitize_detail
+from .audit import AuditChain, AuditRecorder
 from .config import DEFAULT_SECURITY_CONFIG, SecurityConfig
 from .execution import (
     AuthorizationError,
     AuthorizationGrant,
     WriteSecurityContext,
-    consume_authorization,
     issue_authorization,
 )
 from .ownership import OwnershipError
-from .policy import PolicyError, RiskEngine, business_date
+from .policy import PolicyError, RiskEngine
 from .restrictions import SecurityRestrictions
 from .schemas import (
-    PermissionLevel,
     PolicyDecision,
     Principal,
     compute_action_digest,
@@ -123,20 +121,6 @@ class ActionOutcome:
     @property
     def success(self) -> bool:
         return self.stage in {"completed", "read_ok"}
-
-    def as_payload(self) -> dict:
-        payload = {
-            "stage": self.stage,
-            "action": self.action,
-            "message": self.message,
-        }
-        if self.decision is not None:
-            payload["security"] = self.decision.safe_for_llm
-        if self.challenge is not None:
-            payload["verification"] = self.challenge.model_dump(mode="json")
-        if self.error_code is not None:
-            payload["error_code"] = self.error_code
-        return payload
 
 
 class SecurityExecutionGateway:

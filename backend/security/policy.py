@@ -29,7 +29,7 @@ from __future__ import annotations
 from storage.errors import StorageError
 
 import secrets
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from database import get_connection
 
@@ -38,7 +38,7 @@ from .config import (
     DEFAULT_SECURITY_CONFIG,
     SecurityConfig,
 )
-from .ownership import owned_card_ids, resource_refs_for_decision
+from .ownership import resource_refs_for_decision
 from .schemas import (
     BusinessStateSnapshot,
     PermissionLevel,

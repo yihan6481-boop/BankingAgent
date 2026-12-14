@@ -730,7 +730,7 @@ def _resume(principal, session_id, preparation, client_request_id):
         return _finalize(principal, session_id, preparation, draft, prepared, client_request_id)
     if preparation["state"] == "prepared" and preparation["task_id"]:
         with transaction(principal, True) as connection:
-            row = _preparation(connection, preparation["preparation_id"])
+            _preparation(connection, preparation["preparation_id"])
             stored = connection.execute(
                 """SELECT result FROM payments.client_requests
                 WHERE operation='document.prepare' AND client_request_id=%s""",

@@ -1,10 +1,8 @@
 """Deterministic author data, controlled migrator import, independent read-only audit."""
 
-from collections import Counter, defaultdict
-from datetime import date
+from collections import Counter
 import hashlib
 import json
-from pathlib import Path
 import random
 import secrets
 from uuid import UUID, uuid5
@@ -341,7 +339,6 @@ def generate():
 
 
 def provision():
-    from psycopg import sql
     from storage.postgres import connect
     from storage.migrations import migrate
 

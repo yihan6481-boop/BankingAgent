@@ -154,39 +154,3 @@ def _format_value(key, value):
     if value is None:
         return "无法计算"
     return str(value)
-
-
-def _print_data(data, indent=0):
-    """递归展示列表和字典，供 print_result 使用。"""
-    prefix = " " * indent
-    if isinstance(data, list):
-        if not data:
-            print(f"{prefix}（无数据）")
-            return
-        for index, item in enumerate(data, start=1):
-            print(f"{prefix}--- 第 {index} 项 ---")
-            _print_data(item, indent + 2)
-        return
-
-    if isinstance(data, dict):
-        if not data:
-            print(f"{prefix}（无数据）")
-            return
-        for key, value in data.items():
-            label = FIELD_LABELS.get(key, key)
-            if isinstance(value, (dict, list)):
-                print(f"{prefix}{label}：")
-                _print_data(value, indent + 2)
-            else:
-                print(f"{prefix}{label}：{_format_value(key, value)}")
-        return
-
-    print(f"{prefix}{data}")
-
-
-def print_result(result):
-    """清晰展示统一返回字典中的消息和数据。"""
-    marker = "成功" if result.get("success") else "失败"
-    print(f"\n[{marker}] {result.get('message', '')}")
-    if result.get("data") is not None:
-        _print_data(result["data"], indent=2)

@@ -1,7 +1,6 @@
 """One bounded, isolated image request. No chat history, tools, URL fetching or retries."""
 
 import base64
-import hashlib
 import json
 import os
 from pathlib import Path

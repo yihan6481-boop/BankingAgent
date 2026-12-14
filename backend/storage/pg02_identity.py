@@ -95,6 +95,3 @@ class PgIdentityService(IdentityService):
 
     def legacy_demo_principal(self):
         raise IdentityError("legacy_demo_disabled", "PG02只支持已认证转账入口")
-
-    def create_legacy_session(self):
-        return self.legacy_demo_principal()

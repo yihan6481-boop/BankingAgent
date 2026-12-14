@@ -120,14 +120,12 @@ def _normalize_now(now_provider):
     slice of the UTC timestamp (00:00-07:59 Shanghai belongs to the previous
     UTC day).
     """
-    from storage.config import pg02_enabled as enabled
-
-    if enabled() and now_provider is None:
+    if now_provider is None:
         from security.service import get_security_services
 
         now_provider = get_security_services().now_provider
     try:
-        value = now_provider() if now_provider is not None else datetime.now(timezone.utc)
+        value = now_provider()
     except Exception:
         return None, None
     if isinstance(value, datetime):
@@ -146,14 +144,12 @@ def _normalize_now(now_provider):
 
 
 def _now_datetime(now_provider):
-    from storage.config import pg02_enabled as enabled
-
-    if enabled() and now_provider is None:
+    if now_provider is None:
         from security.service import get_security_services
 
         now_provider = get_security_services().now_provider
     try:
-        value = now_provider() if now_provider is not None else datetime.now(timezone.utc)
+        value = now_provider()
     except Exception:
         return None
     if isinstance(value, date) and not isinstance(value, datetime):
@@ -172,22 +168,6 @@ def _risk_level(amount_cents):
     if amount_cents <= MEDIUM_RISK_MAX_CENTS:
         return "medium"
     return "high"
-
-
-def _user_daily_transfer_total(connection, owner_id, day):
-    """用户所有归属卡片的已完成转账合计（不按单卡分别计算）。"""
-    row = connection.execute(
-        """
-        SELECT COALESCE(SUM(t.amount_cents), 0) AS total
-        FROM transfer_orders AS t
-        JOIN cards AS c ON c.card_id = t.from_card_id
-        WHERE c.owner_id = %s
-          AND t.status = 'completed'
-          AND COALESCE(t.business_date, substr(t.completed_at, 1, 10)) = %s
-        """,
-        (owner_id, day),
-    ).fetchone()
-    return int(row["total"])
 
 
 def _card_daily_transfer_total(connection, from_card_id, day):
@@ -250,10 +230,6 @@ def _preview_data(card, recipient, amount_cents, remark, risk_level, idempotency
         # 内部执行字段：由后端生成，供统一安全入口绑定授权，不下发给 LLM。
         data["_idempotency_key"] = idempotency_key
     return data
-
-
-def new_idempotency_key():
-    return f"transfer_{uuid.uuid4().hex}"
 
 
 def _completed_transfer_data(row, idempotent_replay):

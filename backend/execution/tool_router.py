@@ -23,7 +23,6 @@ from .tool_registry import ToolRegistry, ToolRisk, service_result_to_tool_result
 from security.config import load_security_config
 from security.execution import AuthorizationGrant, WriteSecurityContext
 from security.runners import ActionPlanner, ServiceFailure
-from security.write_context import owner_scope
 
 
 PENDING_ACTION_TTL_SECONDS = 120
@@ -43,9 +42,7 @@ class ToolRouter:
         plan_hook=None,
     ):
         self.registry = registry
-        from storage.config import pg02_enabled as enabled
-
-        if enabled() and now_provider is None:
+        if now_provider is None:
             from security.service import get_security_services
 
             now_provider = get_security_services().now_provider
@@ -115,9 +112,11 @@ class ToolRouter:
 
     # ------------------------------------------------------------ dispatch
     def dispatch(self, tool_name, arguments, principal=None, session=None):
-        from storage.config import pg02_enabled, PG02_SUPPORTED_TOOLS
+        from database import require_postgres
+        from storage.config import PG02_SUPPORTED_TOOLS
 
-        if pg02_enabled() and tool_name not in PG02_SUPPORTED_TOOLS:
+        require_postgres()
+        if tool_name not in PG02_SUPPORTED_TOOLS:
             return self._error("pg02_unsupported_business", "PG02暂不支持该业务，请求未执行。")
         spec = self.registry.get(tool_name)
         if spec is None:
@@ -468,9 +467,7 @@ class ToolRouter:
             principal = services.identity.legacy_demo_principal()
         decision = plan.decision
         session_id = f"v1_{action}_{decision.decision_id[:16]}"
-        try:
-            grant = services.gateway  # type: ignore[attr-defined]
-        except AttributeError:  # pragma: no cover - defensive
+        if not hasattr(services, "gateway"):
             return None
         from security.execution import issue_authorization
 
@@ -503,53 +500,11 @@ class ToolRouter:
         )
         return authorization, context
 
-    def build_context(self, pending: PendingAction, principal=None, chain=None):
-        """Rebuild the trusted write context for a pending action."""
-        services = self.security_services
-        if services is None:
-            from security.service import get_security_services
-
-            services = get_security_services()
-        if principal is None:
-            principal = services.identity.legacy_demo_principal()
-        session_id = f"v1_{pending.action or pending.tool_name}"
-        grant = AuthorizationGrant(
-            authorization_id=f"az_pending_{pending.decision_id or secrets.token_hex(6)}",
-            principal_id=principal.principal_id,
-            user_id=int(principal.user_id),
-            session_id=session_id,
-            action=pending.action or pending.tool_name,
-            action_digest=pending.action_digest or "",
-            permission_level=pending.permission_level or "yellow",
-            policy_version=pending.policy_version or self.config.policy_version,
-            decision_id=pending.decision_id or "",
-            challenge_id=None,
-            strong_auth_method="confirmation",
-            idempotency_key=pending.execution_arguments.get("idempotency_key", ""),
-        )
-        return WriteSecurityContext(
-            principal=principal,
-            session_id=session_id,
-            grant=grant,
-            request_id=f"req_v1_{secrets.token_hex(6)}",
-            action=pending.action or pending.tool_name,
-            policy_version=pending.policy_version or self.config.policy_version,
-            permission_level=pending.permission_level or "yellow",
-            decision_id=pending.decision_id or "",
-            challenge_id=None,
-            strong_auth_method="confirmation",
-            reason_codes=[],
-            audit_chain=chain or services.gateway.new_chain(),
-            audit_recorder=services.gateway.audit,
-            policy_engine=services.gateway.policy,
-        )
-
     def _execute_revalidated_v1(
         self, principal, action, chain, pending, plan, services, revalidated_arguments
     ):
         # 授权消费与业务写入：使用预览阶段签发的授权行，一次性。
         from security.execution import issue_authorization
-        from security.write_context import assert_write_authorization
 
         session_id = f"v1_{action}"
         final_arguments = self.planner.final_arguments(action, revalidated_arguments)

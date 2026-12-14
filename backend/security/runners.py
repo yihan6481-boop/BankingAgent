@@ -20,14 +20,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from database import get_connection
 
 from .config import DEFAULT_SECURITY_CONFIG, SecurityConfig
-from .execution import AuthorizationGrant, WriteSecurityContext
-from .ownership import OwnershipError, policy_owner_scope
+from .execution import WriteSecurityContext
 from .policy import PolicyError, RiskEngine
 from .schemas import PolicyDecision, Principal
-from .write_context import owner_scope
 
 PREVIEW_ERROR_CODES = {
     "card_not_found",
@@ -228,7 +225,6 @@ class SetDailyLimitRunner(ActionRunner):
 
     def execute(self, arguments, context):
         from card_service import set_daily_limit
-        from utils import cents_to_yuan
         from decimal import Decimal
 
         return set_daily_limit(
@@ -471,9 +467,7 @@ class ActionPlanner:
         plan_hook=None,
     ):
         self.config = config or DEFAULT_SECURITY_CONFIG
-        from storage.config import pg02_enabled as enabled
-
-        if enabled() and policy is None:
+        if policy is None:
             from .service import get_security_services
 
             policy = get_security_services().policy
@@ -489,9 +483,11 @@ class ActionPlanner:
         principal: Principal | None,
         idempotency_key: str | None = None,
     ) -> WritePlan:
-        from storage.config import pg02_enabled as enabled, PG02_SUPPORTED_TOOLS as SUPPORTED_TOOLS
+        from database import require_postgres
+        from storage.config import PG02_SUPPORTED_TOOLS
 
-        if enabled() and action not in SUPPORTED_TOOLS:
+        require_postgres()
+        if action not in PG02_SUPPORTED_TOOLS:
             return WritePlan(
                 action,
                 False,
@@ -577,10 +573,6 @@ class ActionPlanner:
         if runner is None:
             return dict(arguments)
         return runner.final_arguments(dict(arguments))
-
-    def digest_arguments(self, action: str, arguments: dict) -> dict:
-        """The exact argument set whose digest binds confirmation and challenge."""
-        return self.final_arguments(action, arguments)
 
     def execute(self, action: str, arguments: dict, context: WriteSecurityContext) -> dict:
         runner = get_runner(action)

@@ -65,10 +65,6 @@ export function fieldText<T>(field: FieldValue<T> | null | undefined, render: (v
   return render(field.value)
 }
 
-export function fieldIssues(field: FieldValue<unknown> | null | undefined): string[] {
-  return (field?.issues || []).filter(Boolean)
-}
-
 export function evidenceText(field: FieldValue<unknown> | null | undefined, max = 2): string[] {
   return (field?.evidence || []).slice(0, max).map(e => `${e.asset_id} 第${e.page}页：“${e.quote}”`)
 }
@@ -340,25 +336,9 @@ export function withItemAmount(fields: Extraction, itemId: string, cents: number
       : item),
   }
 }
-export function withItemName(fields: Extraction, itemId: string, name: string | null): Extraction {
-  return {
-    ...fields,
-    items: fields.items.map(item => item.item_id === itemId
-      ? { ...item, name: { ...item.name, value: name, origin: 'user' as const } }
-      : item),
-  }
-}
 export function withKind(fields: Extraction, kind: PaymentNoticeKind): Extraction {
   return { ...fields, kind }
 }
 export function withText(fields: Extraction, key: 'payer_name' | 'institution' | 'bill_number' | 'period_label' | 'due_date' | 'remark_requirement', value: string | null): Extraction {
   return { ...fields, [key]: { ...fields[key], value, origin: 'user' as const } }
-}
-export function withPayeeAccount(fields: Extraction, index: number, key: 'account_name' | 'bank_name', value: string | null): Extraction {
-  return {
-    ...fields,
-    payee_accounts: fields.payee_accounts.map((payee, i) => i === index
-      ? { ...payee, [key]: { ...payee[key], value, origin: 'user' as const } }
-      : payee),
-  }
 }

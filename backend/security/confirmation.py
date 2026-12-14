@@ -26,16 +26,3 @@ def _is_explicit_confirmation(text, pending_action=None):
     if pending_action is None:
         return any(normalized in words for words in TOOL_CONFIRM_WORDS.values())
     return normalized in TOOL_CONFIRM_WORDS.get(pending_action.tool_name, set())
-
-
-def _looks_like_transfer_confirmation(text):
-    return re.fullmatch(r"确认转账\d{6}", _normalized_confirmation(text)) is not None
-
-
-def _looks_like_confirmation_attempt(text):
-    normalized = _normalized_confirmation(text)
-    return (
-        _is_explicit_confirmation(text)
-        or normalized.startswith("确认")
-        or normalized.startswith("confirm")
-    )

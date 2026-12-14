@@ -1,17 +1,14 @@
 """Typed LLM tools map to the R1 gateway; no business implementation here."""
 
 from datetime import datetime, timezone
-import json
-from typing import Literal
 from pydantic import Field, create_model
 from contracts import StrictModel
-from contracts.arguments import TransferMoneyArguments
 from data_query import QueryPlan, Selection
 from foundation.drafts import TransferDraft, GoalStore, merge
 from foundation.contracts import Call, feedback
 from foundation.gateway import run
 from lifecycle.store import TaskStore, TaskError
-from .projection import bounded_result, project
+from .projection import bounded_result
 
 
 def partial(model, name):
@@ -32,23 +29,6 @@ QueryPatch = create_model(
     selection=(SelectionPatch | None, None),
     comparison=(SelectionPatch | None, None),
 )
-
-
-class TransferChanges(partial(TransferMoneyArguments, "TransferOptional")):
-    # The legacy amount contract is reused, but JSON booleans are never card
-    # or candidate IDs in the new model boundary (Pydantic otherwise coerces).
-    from_card_id: int | None = Field(
-        None,
-        gt=0,
-        strict=True,
-        description=TransferMoneyArguments.model_fields["from_card_id"].description,
-    )
-    recipient_id: int | None = Field(
-        None,
-        gt=0,
-        strict=True,
-        description=TransferMoneyArguments.model_fields["recipient_id"].description,
-    )
 
 
 class Empty(StrictModel):
@@ -230,7 +210,6 @@ OPS.update(
 from .business import READS, WRITES, ALLOWED, ACTIONS
 from lifecycle.service import registry
 from contracts.workflow import TaskPlanProposal
-from lifecycle.models import ScheduleRequest, NoteRequest, RollbackRequest
 
 for _name in sorted(READS | WRITES):
     _spec = registry().get(_name)

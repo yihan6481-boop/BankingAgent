@@ -15,29 +15,28 @@ from .store import TaskStore, TaskError, now
 
 
 def process_due(*, clock=now):
-    from storage.config import pg02_enabled
+    from database import require_postgres
+    from storage.pg02 import store as pg_store, principal_scope, VerifiedContext, _context
 
-    if pg02_enabled():
-        from storage.pg02 import store as pg_store, principal_scope, VerifiedContext, _context
-
-        if _context.get() is None:
-            outcomes = []
-            with pg_store()._pool.connection() as c:
-                owners = c.execute(
-                    "SELECT * FROM pg02.due_owners(%s)", (clock().isoformat(),)
-                ).fetchall()
-            for owner in owners:
-                with principal_scope(
-                    VerifiedContext(
-                        owner["owner_uuid"],
-                        owner["principal_id"],
-                        owner["user_id"],
-                        owner["credential_id"],
-                        None,
-                    )
-                ):
-                    outcomes.extend(process_due(clock=clock))
-            return outcomes
+    require_postgres()
+    if _context.get() is None:
+        outcomes = []
+        with pg_store()._pool.connection() as c:
+            owners = c.execute(
+                "SELECT * FROM pg02.due_owners(%s)", (clock().isoformat(),)
+            ).fetchall()
+        for owner in owners:
+            with principal_scope(
+                VerifiedContext(
+                    owner["owner_uuid"],
+                    owner["principal_id"],
+                    owner["user_id"],
+                    owner["credential_id"],
+                    None,
+                )
+            ):
+                outcomes.extend(process_due(clock=clock))
+        return outcomes
     store = TaskStore(clock)
     outcomes = []
     for task_id, revision in store.due():

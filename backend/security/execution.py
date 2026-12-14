@@ -6,7 +6,7 @@ and the banking services.  Two things matter most:
 1. **No reachable "execute without authorization" path.**  Service write
    functions accept a :class:`WriteSecurityContext` bound to a durable
    authorization row.  The row is verified *and consumed* inside the same
-   SQLite write transaction in which the business rows change, so an
+   PostgreSQL write transaction in which the business rows change, so an
    authorization can never be spent without the business write and the business
    write can never happen twice from one authorization.
 2. **Idempotency keys, authorization ids and execution fields are produced by
@@ -24,10 +24,8 @@ import uuid
 from datetime import datetime
 
 from .config import DEFAULT_SECURITY_CONFIG, SecurityConfig
-from .audit import record_write_audit
 from .db import write_transaction
 from .schemas import (
-    AuthorizationContext,
     PermissionLevel,
     Principal,
     StrictSecurityModel,
@@ -86,12 +84,6 @@ class WriteSecurityContext(StrictSecurityModel):
     write_verification_required: bool = True
 
     model_config = ConfigDict(arbitrary_types_allowed=True, extra="forbid")
-
-    def start_stage(self, connection, chain, recorder, stage, outcome="ok", **detail):
-        """Append one audit record inside the service transaction."""
-        if connection is None or chain is None:
-            return None
-        return record_write_audit(self, connection, chain, stage, outcome, detail=detail)
 
 
 # --------------------------------------------------------------------- grant
@@ -361,7 +353,7 @@ def build_legacy_demo_context(
     intentionally *not* reachable from any HTTP route or LLM tool.
     """
     from .identity import IdentityService, _utcnow
-    from .config import DEMO_USER_ID, LEGACY_DEMO_PRINCIPAL_ID
+    from .config import DEMO_USER_ID
 
     config = config or DEFAULT_SECURITY_CONFIG
     now = (now_provider or _utcnow)()

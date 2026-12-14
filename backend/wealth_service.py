@@ -7,8 +7,7 @@ V0.6.4 -> V0.7.0 的变化：
 * 授权消费、业务状态复核、资金/持仓写入与核验在同一事务内完成。
 """
 
-from storage.errors import StorageError, Code
-import json
+from storage.errors import StorageError
 import re
 import uuid
 
@@ -17,20 +16,14 @@ from storage.financial_reads import financial_read
 from transfer_service import (
     IDEMPOTENCY_KEY_PATTERN,
     _normalize_now,
-    _now_datetime,
     _strict_amount_to_cents,
 )
 from utils import cents_to_yuan, make_result, mask_card_number
 
-from security.args import wealth_purchase_args, wealth_redemption_args
-from security.audit import AuditFailure
 from security.schemas import Principal
 from security.write_context import (
-    assert_write_authorization,
     authorization_failure,
-    mark_verified,
     owner_scope,
-    write_audit,
 )
 
 
@@ -325,10 +318,6 @@ def _completed_order_data(row, idempotent_replay):
     }
 
 
-def new_idempotency_key(action: str) -> str:
-    return f"{action}_{uuid.uuid4().hex}"
-
-
 def _new_order_id(order_type, id_provider):
     raw = (
         id_provider() if id_provider is not None else f"wo_{order_type.lower()}_{uuid.uuid4().hex}"
@@ -354,167 +343,6 @@ def _validate_execution_input(identifier_values, amount_cents, idempotency_key):
     return None
 
 
-def _commit_verified_wealth_order(connection, security_context, completed, message):
-    write_audit(security_context, connection, "execution", "ok")
-    write_audit(
-        security_context,
-        connection,
-        "verification",
-        "ok",
-        detail={"write_verification": "passed"},
-    )
-    result = mark_verified(_completed_order_data(completed, False))
-    from lifecycle.service import record_commit
-
-    record_commit(connection, security_context, make_result(True, message, result))
-    connection.commit()
-    return make_result(True, message, result)
-
-
-def _post_wealth_purchase(
-    connection,
-    scope,
-    product,
-    card,
-    product_id,
-    card_id,
-    amount_cents,
-    idempotency_key,
-    timestamp,
-    business_day,
-    id_provider,
-    security_context,
-):
-    holding = connection.execute(
-        """
-            SELECT * FROM wealth_holdings
-            WHERE user_id = %s AND product_id = %s AND card_id = %s
-            """,
-        (scope, product_id, card_id),
-    ).fetchone()
-    principal_before = holding["principal_cents"] if holding else 0
-    principal_after = principal_before + amount_cents
-    card_balance_after = card["balance_cents"] - amount_cents
-    update = connection.execute(
-        """
-            UPDATE cards SET balance_cents = balance_cents - %s
-            WHERE card_id = %s AND status = 'normal' AND balance_cents >= %s
-            """,
-        (amount_cents, card_id, amount_cents),
-    )
-    if update.rowcount != 1:
-        raise StorageError(Code.INTEGRITY)
-    if holding is None:
-        cursor = connection.execute(
-            """
-                INSERT INTO wealth_holdings (
-                    user_id, product_id, card_id, principal_cents, status,
-                    purchased_at, updated_at
-                ) VALUES (%s, %s, %s, %s, 'active', %s, %s) RETURNING holding_id
-                """,
-            (scope, product_id, card_id, amount_cents, timestamp, timestamp),
-        )
-        holding_id = cursor.fetchone()["holding_id"]
-    else:
-        holding_id = holding["holding_id"]
-        connection.execute(
-            """
-                UPDATE wealth_holdings
-                SET principal_cents = %s, status = 'active', updated_at = %s
-                WHERE holding_id = %s
-                """,
-            (principal_after, timestamp, holding_id),
-        )
-    order_id = _new_order_id("BUY", id_provider)
-    connection.execute(
-        """
-            INSERT INTO wealth_orders (
-                order_id, idempotency_key, order_type, user_id, card_id,
-                product_id, holding_id, amount_cents, principal_before_cents,
-                principal_after_cents, card_balance_after_cents, status, created_at,
-                owner_id, business_date, principal_id, session_id, authorization_id
-            ) VALUES (%s, %s, 'BUY', %s, %s, %s, %s, %s, %s, %s, %s, 'completed', %s, %s, %s, %s, %s, %s)
-            """,
-        (
-            order_id,
-            idempotency_key,
-            scope,
-            card_id,
-            product_id,
-            holding_id,
-            amount_cents,
-            principal_before,
-            principal_after,
-            card_balance_after,
-            timestamp,
-            scope,
-            business_day,
-            getattr(getattr(security_context, "principal", None), "principal_id", None),
-            getattr(security_context, "session_id", None),
-            getattr(getattr(security_context, "grant", None), "authorization_id", None),
-        ),
-    )
-    connection.execute(
-        """
-            INSERT INTO transactions (
-                card_id, date, merchant, category, amount_cents, direction, owner_id, transaction_type, classification_source, source_order_id
-            ) VALUES (%s, %s, %s, '理财购买', %s, 'expense', %s, 'wealth_buy', 'wealth_service', %s)
-            """,
-        (card_id, business_day, product["name"], amount_cents, scope, order_id),
-    )
-    masked_card = mask_card_number(card["card_number"])
-    audit_common = {
-        "order_id": order_id,
-        "product_id": product_id,
-        "product_name": product["name"],
-        "holding_id": holding_id,
-        "card_id": card_id,
-        "masked_card_number": masked_card,
-        "amount": cents_to_yuan(amount_cents),
-        "simulation": True,
-    }
-    connection.execute(
-        """
-            INSERT INTO operation_logs (
-                operation_type, target_type, target_id, target_display,
-                before_json, after_json, result, message, created_at
-            ) VALUES ('buy_wealth_product', 'wealth_holding', %s, %s, %s, %s,
-                      'success', '模拟理财购买成功', %s)
-            """,
-        (
-            holding_id,
-            f"{product['name']}（{masked_card}）",
-            json.dumps(
-                {**audit_common, "principal_before": cents_to_yuan(principal_before)},
-                ensure_ascii=False,
-            ),
-            json.dumps(
-                {**audit_common, "principal_after": cents_to_yuan(principal_after)},
-                ensure_ascii=False,
-            ),
-            timestamp,
-        ),
-    )
-    completed = _completed_order(connection, idempotency_key)
-    latest_card = connection.execute(
-        "SELECT balance_cents FROM cards WHERE card_id = %s", (card_id,)
-    ).fetchone()
-    latest_holding = connection.execute(
-        "SELECT principal_cents FROM wealth_holdings WHERE holding_id = %s", (holding_id,)
-    ).fetchone()
-    if (
-        completed is None
-        or latest_card is None
-        or latest_holding is None
-        or latest_card["balance_cents"] != card_balance_after
-        or latest_holding["principal_cents"] != principal_after
-    ):
-        raise StorageError(Code.INTEGRITY)
-    return _commit_verified_wealth_order(
-        connection, security_context, completed, "模拟理财购买成功"
-    )
-
-
 def execute_wealth_purchase(
     product_id,
     card_id,
@@ -531,104 +359,21 @@ def execute_wealth_purchase(
         return _failure("invalid_execution_arguments", invalid)
     if security_context is None:
         return authorization_failure()
-    from storage.config import pg02_enabled
+    from database import require_postgres
+    from storage.pg04 import execute
 
-    if pg02_enabled():
-        from storage.pg04 import execute
-
-        return execute(
-            "BUY",
-            product_id=product_id,
-            card_id=card_id,
-            amount_cents=amount_cents,
-            idempotency_key=idempotency_key,
-            principal=principal,
-            security_context=security_context,
-            now_provider=now_provider,
-            id_provider=id_provider,
-        )
-    timestamp, business_day = _normalize_now(now_provider)
-    if timestamp is None:
-        return _failure("invalid_time", "理财购买时间无效")
-    now_dt = _now_datetime(now_provider)
-    if now_dt is None:
-        return _failure("invalid_time", "理财购买时间无效")
-    scope = owner_scope(principal)
-    connection = None
-    try:
-        connection = get_connection()
-        connection.lock_owner()
-        try:
-            assert_write_authorization(
-                connection,
-                security_context,
-                "buy_wealth_product",
-                wealth_purchase_args(product_id, card_id, amount_cents, idempotency_key),
-                now=now_dt,
-            )
-        except Exception as error:
-            connection.rollback()
-            return authorization_failure(
-                getattr(error, "message", None), getattr(error, "code", None)
-            )
-        write_audit(
-            security_context,
-            connection,
-            "revalidation",
-            "ok",
-            detail={"revalidation": "authorization_consumed"},
-        )
-
-        existing = _completed_order(connection, idempotency_key)
-        if existing is not None:
-            same = (
-                existing["order_type"] == "BUY"
-                and int(existing["owner_id"]) == scope
-                and existing["product_id"] == product_id
-                and existing["card_id"] == card_id
-                and existing["amount_cents"] == amount_cents
-            )
-            if not same:
-                connection.rollback()
-                return _failure("idempotency_conflict", "同一幂等键对应的模拟理财请求不一致")
-            replay = mark_verified(_completed_order_data(existing, True))
-            connection.commit()
-            return make_result(True, "模拟理财购买已完成，本次返回原交易结果", replay)
-
-        product, card, profile, error_code, message = _purchase_state(
-            connection, product_id, card_id, amount_cents, scope
-        )
-        if error_code:
-            connection.rollback()
-            return _failure(error_code, message)
-
-        return _post_wealth_purchase(
-            connection,
-            scope,
-            product,
-            card,
-            product_id,
-            card_id,
-            amount_cents,
-            idempotency_key,
-            timestamp,
-            business_day,
-            id_provider,
-            security_context,
-        )
-    except AuditFailure as error:
-        if connection is not None:
-            connection.rollback()
-        return _failure(error.code, error.message)
-    except Exception:
-        if connection is not None:
-            connection.rollback()
-        return _failure(
-            "wealth_purchase_failed", "模拟理财购买失败，资金和业务数据未被视为成功修改"
-        )
-    finally:
-        if connection is not None:
-            connection.close()
+    require_postgres()
+    return execute(
+        "BUY",
+        product_id=product_id,
+        card_id=card_id,
+        amount_cents=amount_cents,
+        idempotency_key=idempotency_key,
+        principal=principal,
+        security_context=security_context,
+        now_provider=now_provider,
+        id_provider=id_provider,
+    )
 
 
 def _redemption_state(connection, holding_id, amount_cents, scope):
@@ -711,148 +456,6 @@ def prepare_wealth_redemption(
             connection.close()
 
 
-def _post_wealth_redemption(
-    connection,
-    scope,
-    holding,
-    holding_id,
-    amount_cents,
-    idempotency_key,
-    timestamp,
-    business_day,
-    id_provider,
-    security_context,
-):
-    principal_before = holding["principal_cents"]
-    principal_after = principal_before - amount_cents
-    new_status = "redeemed" if principal_after == 0 else "active"
-    card_balance_after = holding["balance_cents"] + amount_cents
-    update_holding = connection.execute(
-        """
-            UPDATE wealth_holdings
-            SET principal_cents = %s, status = %s, updated_at = %s
-            WHERE holding_id = %s AND user_id = %s AND status = 'active'
-              AND principal_cents >= %s
-            """,
-        (
-            principal_after,
-            new_status,
-            timestamp,
-            holding_id,
-            scope,
-            amount_cents,
-        ),
-    )
-    if update_holding.rowcount != 1:
-        raise StorageError(Code.INTEGRITY)
-    update_card = connection.execute(
-        """
-            UPDATE cards SET balance_cents = balance_cents + %s
-            WHERE card_id = %s AND status = 'normal'
-            """,
-        (amount_cents, holding["card_id"]),
-    )
-    if update_card.rowcount != 1:
-        raise StorageError(Code.INTEGRITY)
-    order_id = _new_order_id("REDEEM", id_provider)
-    connection.execute(
-        """
-            INSERT INTO wealth_orders (
-                order_id, idempotency_key, order_type, user_id, card_id,
-                product_id, holding_id, amount_cents, principal_before_cents,
-                principal_after_cents, card_balance_after_cents, status, created_at,
-                owner_id, business_date, principal_id, session_id, authorization_id
-            ) VALUES (%s, %s, 'REDEEM', %s, %s, %s, %s, %s, %s, %s, %s, 'completed', %s, %s, %s, %s, %s, %s)
-            """,
-        (
-            order_id,
-            idempotency_key,
-            scope,
-            holding["card_id"],
-            holding["product_id"],
-            holding_id,
-            amount_cents,
-            principal_before,
-            principal_after,
-            card_balance_after,
-            timestamp,
-            scope,
-            business_day,
-            getattr(getattr(security_context, "principal", None), "principal_id", None),
-            getattr(security_context, "session_id", None),
-            getattr(getattr(security_context, "grant", None), "authorization_id", None),
-        ),
-    )
-    connection.execute(
-        """
-            INSERT INTO transactions (
-                card_id, date, merchant, category, amount_cents, direction, owner_id, transaction_type, classification_source, source_order_id
-            ) VALUES (%s, %s, %s, '理财赎回', %s, 'income', %s, 'wealth_redeem', 'wealth_service', %s)
-            """,
-        (
-            holding["card_id"],
-            business_day,
-            holding["product_name"],
-            amount_cents,
-            scope,
-            order_id,
-        ),
-    )
-    masked_card = mask_card_number(holding["card_number"])
-    audit_common = {
-        "order_id": order_id,
-        "product_id": holding["product_id"],
-        "product_name": holding["product_name"],
-        "holding_id": holding_id,
-        "card_id": holding["card_id"],
-        "masked_card_number": masked_card,
-        "amount": cents_to_yuan(amount_cents),
-        "simulation": True,
-    }
-    connection.execute(
-        """
-            INSERT INTO operation_logs (
-                operation_type, target_type, target_id, target_display,
-                before_json, after_json, result, message, created_at
-            ) VALUES ('redeem_wealth_product', 'wealth_holding', %s, %s, %s, %s,
-                      'success', '模拟理财赎回成功', %s)
-            """,
-        (
-            holding_id,
-            f"{holding['product_name']}（{masked_card}）",
-            json.dumps(
-                {**audit_common, "principal_before": cents_to_yuan(principal_before)},
-                ensure_ascii=False,
-            ),
-            json.dumps(
-                {**audit_common, "principal_after": cents_to_yuan(principal_after)},
-                ensure_ascii=False,
-            ),
-            timestamp,
-        ),
-    )
-    completed = _completed_order(connection, idempotency_key)
-    latest_card = connection.execute(
-        "SELECT balance_cents FROM cards WHERE card_id = %s", (holding["card_id"],)
-    ).fetchone()
-    latest_holding = connection.execute(
-        "SELECT principal_cents, status FROM wealth_holdings WHERE holding_id = %s",
-        (holding_id,),
-    ).fetchone()
-    if (
-        completed is None
-        or latest_card is None
-        or latest_holding is None
-        or latest_card["balance_cents"] != card_balance_after
-        or latest_holding["principal_cents"] != principal_after
-        or latest_holding["status"] != new_status
-    ):
-        raise StorageError(Code.INTEGRITY)
-    return _commit_verified_wealth_order(
-        connection, security_context, completed, "模拟理财赎回成功"
-    )
-
-
 def execute_wealth_redemption(
     holding_id,
     amount_cents,
@@ -868,96 +471,17 @@ def execute_wealth_redemption(
         return _failure("invalid_execution_arguments", invalid)
     if security_context is None:
         return authorization_failure()
-    from storage.config import pg02_enabled
+    from database import require_postgres
+    from storage.pg04 import execute
 
-    if pg02_enabled():
-        from storage.pg04 import execute
-
-        return execute(
-            "REDEEM",
-            holding_id=holding_id,
-            amount_cents=amount_cents,
-            idempotency_key=idempotency_key,
-            principal=principal,
-            security_context=security_context,
-            now_provider=now_provider,
-            id_provider=id_provider,
-        )
-    timestamp, business_day = _normalize_now(now_provider)
-    if timestamp is None:
-        return _failure("invalid_time", "理财赎回时间无效")
-    now_dt = _now_datetime(now_provider)
-    if now_dt is None:
-        return _failure("invalid_time", "理财赎回时间无效")
-    scope = owner_scope(principal)
-    connection = None
-    try:
-        connection = get_connection()
-        connection.lock_owner()
-        try:
-            assert_write_authorization(
-                connection,
-                security_context,
-                "redeem_wealth_product",
-                wealth_redemption_args(holding_id, amount_cents, idempotency_key),
-                now=now_dt,
-            )
-        except Exception as error:
-            connection.rollback()
-            return authorization_failure(
-                getattr(error, "message", None), getattr(error, "code", None)
-            )
-        write_audit(
-            security_context,
-            connection,
-            "revalidation",
-            "ok",
-            detail={"revalidation": "authorization_consumed"},
-        )
-
-        existing = _completed_order(connection, idempotency_key)
-        if existing is not None:
-            same = (
-                existing["order_type"] == "REDEEM"
-                and int(existing["owner_id"]) == scope
-                and existing["holding_id"] == holding_id
-                and existing["amount_cents"] == amount_cents
-            )
-            if not same:
-                connection.rollback()
-                return _failure("idempotency_conflict", "同一幂等键对应的模拟理财请求不一致")
-            replay = mark_verified(_completed_order_data(existing, True))
-            connection.commit()
-            return make_result(True, "模拟理财赎回已完成，本次返回原交易结果", replay)
-
-        holding, error_code, message = _redemption_state(
-            connection, holding_id, amount_cents, scope
-        )
-        if error_code:
-            connection.rollback()
-            return _failure(error_code, message)
-        return _post_wealth_redemption(
-            connection,
-            scope,
-            holding,
-            holding_id,
-            amount_cents,
-            idempotency_key,
-            timestamp,
-            business_day,
-            id_provider,
-            security_context,
-        )
-    except AuditFailure as error:
-        if connection is not None:
-            connection.rollback()
-        return _failure(error.code, error.message)
-    except Exception:
-        if connection is not None:
-            connection.rollback()
-        return _failure(
-            "wealth_redemption_failed", "模拟理财赎回失败，资金和业务数据未被视为成功修改"
-        )
-    finally:
-        if connection is not None:
-            connection.close()
+    require_postgres()
+    return execute(
+        "REDEEM",
+        holding_id=holding_id,
+        amount_cents=amount_cents,
+        idempotency_key=idempotency_key,
+        principal=principal,
+        security_context=security_context,
+        now_provider=now_provider,
+        id_provider=id_provider,
+    )

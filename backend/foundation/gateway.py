@@ -15,11 +15,14 @@ def capabilities():
 
 def run(call, principal, session_id):
     call = Call.model_validate(call)
-    from storage.config import pg02_enabled
+    from database import require_postgres
+    from storage.errors import StorageError
     from lifecycle.store import TaskError
 
-    if not pg02_enabled():
-        raise TaskError("postgres_required", status=503)
+    try:
+        require_postgres()
+    except StorageError as exc:
+        raise TaskError("postgres_required", status=503) from exc
     from storage.pg02 import current_context
     from .contracts import feedback
 

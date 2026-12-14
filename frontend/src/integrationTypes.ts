@@ -55,9 +55,6 @@ export interface NLResponse {
   context_source?: 'uploaded' | 'bank' | null
 }
 export interface Binding { sessionId: string; taskId: string; revision: number; previewId: string; challengeId: string | null }
-export interface MemoryMessage {
-  id: string; conversation_id: string; role: 'user' | 'assistant'; content: string; created_at: string; task_refs?: string[]
-}
 export type TaskAction = 'pause' | 'resume' | 'cancel' | 'takeover' | 'return' | 'modify' | 'schedule' | 'note' | 'rollback'
 export interface ReadEnvelope {
   status: string; message: string; result: UiResult | null

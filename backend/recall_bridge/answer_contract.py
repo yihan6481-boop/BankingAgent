@@ -4,7 +4,6 @@ The language model selects segments/evidence. The server renders memory state;
 it never scans Chinese prose to guess whether a completion claim is correct.
 """
 
-import json
 from typing import Literal
 from pydantic import Field
 from contracts import StrictModel
@@ -44,7 +43,7 @@ def receipt(states):
         phase = state["operation_state"]
         effect = state["effect_state"]
         availability = state["availability"]
-        ref = state["operation_ref"]
+        state["operation_ref"]  # Require an operation reference.
         if phase == "succeeded" and effect == "committed":
             text = (
                 "本次记忆操作已完成。"

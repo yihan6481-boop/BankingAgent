@@ -147,7 +147,6 @@ def configure_memory(*, start=False):
         print("R4: enabled=false / memory=disabled / reason=deployment_not_enabled")
         return
     import json
-    import subprocess
     import httpx
 
     try:

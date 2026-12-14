@@ -9,7 +9,6 @@ from api.secure import router
 from security.schemas import Principal
 from security.service import get_security_services
 from security.payment_auth import enabled, guard, keyed
-from security.strong_auth import StrongAuthError
 
 
 class Setup(StrictModel):
@@ -179,7 +178,6 @@ def sms(
 def policy(session_id: SessionID, principal: Principal = Depends(require_principal)):
     guard()
     from security.policy import ACTION_POLICIES, WRITE_ACTIONS
-    from security.payment_auth import PaymentAuthService
 
     config = get_security_services().config
     return dict(

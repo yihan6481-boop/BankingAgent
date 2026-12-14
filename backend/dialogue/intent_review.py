@@ -38,7 +38,6 @@ def required(name):
 
 
 def payload(p, sid, cid, text, history, name, args):
-    from .store import DialogueStore
     from .state import snapshot
     from .business import strict_ids
 

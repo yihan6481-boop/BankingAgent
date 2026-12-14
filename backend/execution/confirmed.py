@@ -4,7 +4,7 @@ in the security gateway. This module returns neutral facts, never HTTP types.
 """
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 import secrets
 from security.audit import AuditChain
 from security.execution import AuthorizationGrant

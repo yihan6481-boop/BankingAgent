@@ -115,14 +115,6 @@ class SecurityConfig:
     # --- configurable overrides used by tests ---------------------------
     overrides: dict = field(default_factory=dict)
 
-    def with_overrides(self, **values) -> "SecurityConfig":
-        from dataclasses import replace
-
-        unknown = set(values) - set(self.__dataclass_fields__)
-        if unknown:
-            raise ValueError(f"unknown security config field(s): {sorted(unknown)}")
-        return replace(self, **values)
-
 
 def load_security_config() -> SecurityConfig:
     """Build the default configuration, honouring ``BA07_*`` env overrides."""

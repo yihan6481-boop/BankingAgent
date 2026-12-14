@@ -76,7 +76,9 @@ def test_all_86_rls_tables_isolate_tenants(pg, api, owner_connection):
             ("payments", "contacts"),
             ("mobile_security", "credentials"),
         } <= populated
-        with pytest.raises(psycopg.errors.InsufficientPrivilege, match="row-level security"):
+        with pytest.raises(
+            psycopg.errors.InsufficientPrivilege, match=r"(?:row-level security|行级安全策略)"
+        ):
             with alice.transaction():
                 alice.execute(
                     "INSERT INTO core.accounts(id,public_id,owner_id) VALUES (%s,%s,%s)",

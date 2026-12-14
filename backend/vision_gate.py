@@ -138,12 +138,6 @@ def limits():
     )
 
 
-def enabled():
-    from storage.config import pg02_enabled
-
-    return pg02_enabled()
-
-
 def _has_verified_context():
     """A request-scoped owner context is mandatory for the durable gate.
 
@@ -163,8 +157,10 @@ def _has_verified_context():
 @contextmanager
 def _gate_transaction():
     """Short owner-scoped transaction, independent from application UoWs."""
+    from database import require_postgres
     from storage.pg02 import current_context, store
 
+    require_postgres()
     context = current_context()
     with store()._pool.connection() as connection, connection.transaction():
         connection.execute(
@@ -180,12 +176,10 @@ def _day(now=None):
 def reserve(kind, reference, *, wait_seconds=None):
     """Reserve one vision call or raise a typed admission error.
 
-    Returns a token to pass to :func:`finish` in a ``finally`` block. When the
-    process backend is not PostgreSQL the legacy optional acceptance ledger
-    (owned by ``billvision.provider``) still applies; there is no durable gate
-    to reserve against, so this returns ``None``.
+    Returns a token to close in a finally block. Direct provider calls
+    without a verified owner return None and use the provider's acceptance ledger.
     """
-    if not enabled() or not _has_verified_context():
+    if not _has_verified_context():
         return None
     if kind not in {"bill_screenshot", "payment_document"}:
         raise VisionGateError("vision_gate_invalid_kind", "识图调用类型不合法", 422)
@@ -244,8 +238,8 @@ def reserve(kind, reference, *, wait_seconds=None):
 
 
 def finish(token, *, succeeded, error_code=None):
-    """Close a reservation. Absence of a token (non-PG backend) is a no-op."""
-    if token is None or not enabled() or not _has_verified_context():
+    """Close a reservation. Absence of a token is a no-op."""
+    if token is None or not _has_verified_context():
         return
     with _gate_transaction() as (connection, context):
         connection.execute(
@@ -262,8 +256,9 @@ def finish(token, *, succeeded, error_code=None):
 
 def snapshot(principal=None):
     """Read-only diagnostics for the current owner; never starts a call."""
-    if not enabled():
-        return dict(enabled=False, limits=limits())
+    from database import require_postgres
+
+    require_postgres()
     if not _has_verified_context():
         return dict(enabled=False, limits=limits(), reason="no_verified_owner_context")
     from storage.pg02 import current_context, read_snapshot

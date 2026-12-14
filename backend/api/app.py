@@ -23,15 +23,15 @@ from storage.pg02 import close_store
 from . import (
     analysis,
     auth,
-    data_reads,
+    data_reads,  # noqa: F401 - registers routes on secure.router
     dialogue,
-    mobile,
-    mobile_business,
-    payment_dialogue,
+    mobile,  # noqa: F401 - registers routes on secure.router
+    mobile_business,  # noqa: F401 - registers routes on secure.router
+    payment_dialogue,  # noqa: F401 - registers routes on secure.router
     secure,
-    secure_chat,
-    tool_foundation,
-    ui_integration,
+    secure_chat,  # noqa: F401 - registers routes on secure.router
+    tool_foundation,  # noqa: F401 - registers routes on secure.router
+    ui_integration,  # noqa: F401 - registers routes on secure.router
 )
 from .plugins import register_optional_plugins
 from .read import router as read_router
@@ -111,22 +111,22 @@ def internal_build_info():
     return JSONResponse(loaded_build(), headers={"Cache-Control": "no-store"})
 
 
-@app.exception_handler(VisionError)
-async def query_problem(request: Request, exc: VisionError):
+def _problem_response(exc: VisionError | PaymentError):
     return JSONResponse(
         status_code=exc.status,
         content={"code": exc.code, "message": exc.message},
         headers={"Cache-Control": "no-store"},
     )
+
+
+@app.exception_handler(VisionError)
+async def query_problem(request: Request, exc: VisionError):
+    return _problem_response(exc)
 
 
 @app.exception_handler(PaymentError)
 async def payment_problem(request: Request, exc: PaymentError):
-    return JSONResponse(
-        status_code=exc.status,
-        content={"code": exc.code, "message": exc.message},
-        headers={"Cache-Control": "no-store"},
-    )
+    return _problem_response(exc)
 
 
 @app.get(

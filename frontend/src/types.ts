@@ -14,15 +14,6 @@ export type UiErrorCode =
   | 'duplicate_operation' | 'tool_execution_failed' | 'service_unavailable'
   | 'operation_failed' | 'agent_error' | 'contract_payload_mismatch';
 
-export type ApiProblemCode =
-  | 'invalid_request' | 'session_not_found' | 'no_pending_interaction' | 'service_unavailable';
-
-export interface ApiProblem {
-  contract_version: '1.1';
-  code: ApiProblemCode;
-  message: string;
-}
-
 export interface UiInteraction {
   type: 'none' | 'clarification' | 'confirmation';
   missing_fields: string[];
@@ -103,23 +94,3 @@ export type UiResult =
   | { kind: 'wealth_purchase_completed'; status: 'success'; message: string; data: WealthOrderCompletedData }
   | { kind: 'wealth_redemption_preview'; status: 'success'; message: string; data: WealthRedemptionPreviewData }
   | { kind: 'wealth_redemption_completed'; status: 'success'; message: string; data: WealthOrderCompletedData };
-
-export interface UiEnvelope {
-  contract_version: '1.1';
-  session_id: string;
-  status: UiStatus;
-  message: string;
-  interaction: UiInteraction;
-  task: UiTask | null;
-  result: UiResult | null;
-  error: UiError | null;
-}
-
-export interface HealthResponse { status: 'ok'; backend_version: string; contract_version: '1.1'; llm_configured: boolean; }
-export interface Capability { id: 'bill' | 'card' | 'subscription' | 'transfer' | 'wealth' | 'workflow'; name: string; enabled: boolean; }
-export interface CapabilitiesResponse { contract_version: '1.1'; capabilities: Capability[]; }
-export interface ReadRequest { tool: string; arguments: Record<string, unknown>; }
-export type ReadResponse = UiEnvelope;
-
-export interface ChatRequest { session_id?: string | null; message: string; }
-export interface ConfirmRequest { text: string; }

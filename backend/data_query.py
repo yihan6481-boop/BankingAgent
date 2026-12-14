@@ -4,7 +4,7 @@ All source selection, catalog resolution and calculations share a single verifie
 REPEATABLE READ READ ONLY snapshot. Aggregates never use a paginated detail set.
 """
 
-from datetime import date, timedelta
+from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 import hashlib
 import json
@@ -1101,15 +1101,3 @@ def read_tool(batch, principal=None):
         )
     except VisionError as exc:
         return dict(success=False, error_code=exc.code, message=exc.message)
-
-
-def relative_period(kind, today):
-    if kind in {"last7", "last30"}:
-        return Period(
-            start=today - timedelta(days=6 if kind == "last7" else 29),
-            end_exclusive=today + timedelta(days=1),
-        )
-    end = today.replace(day=1)
-    if kind == "previous_month":
-        return Period(start=(end - timedelta(days=1)).replace(day=1), end_exclusive=end)
-    return Period(start=end, end_exclusive=(end.replace(day=28) + timedelta(days=4)).replace(day=1))

@@ -116,9 +116,9 @@ class ToolRegistry:
         self._tools[spec.name] = spec
 
     def get(self, name):
-        from storage.config import pg02_enabled as enabled, PG02_SUPPORTED_TOOLS as SUPPORTED_TOOLS
+        from storage.config import PG02_SUPPORTED_TOOLS
 
-        if enabled() and name not in SUPPORTED_TOOLS:
+        if name not in PG02_SUPPORTED_TOOLS:
             return None
         return self._tools.get(name)
 
@@ -323,94 +323,19 @@ def _verify_daily_limit(result):
 
 
 def _verify_transfer(result):
-    from storage.config import pg02_enabled
+    from database import require_postgres
+    from storage.pg02 import verify_transfer_result
 
-    if pg02_enabled():
-        from storage.pg02 import verify_transfer_result
-
-        return verify_transfer_result(result)
-    data = result.data
-    required = {"transfer_id", "from_card_id", "recipient_id", "amount", "balance_after"}
-    if not isinstance(data, dict) or not required <= set(data):
-        return False, "转账结果缺少关键字段。"
-    connection = get_connection()
-    try:
-        row = connection.execute(
-            "SELECT * FROM transfer_orders WHERE transfer_id = %s",
-            (data["transfer_id"],),
-        ).fetchone()
-        card = connection.execute(
-            "SELECT balance_cents FROM cards WHERE card_id = %s",
-            (data["from_card_id"],),
-        ).fetchone()
-        expected_balance = _yuan_value_to_cents(data["balance_after"])
-        verified = (
-            row is not None
-            and card is not None
-            and row["status"] == "completed"
-            and row["from_card_id"] == data["from_card_id"]
-            and row["recipient_id"] == data["recipient_id"]
-            and row["amount_cents"] == _yuan_value_to_cents(data["amount"])
-            and row["balance_after_cents"] == expected_balance
-            and card["balance_cents"] == expected_balance
-        )
-        return verified, "转账订单、关键业务参数与银行卡当前余额核验完成。"
-    finally:
-        connection.close()
+    require_postgres()
+    return verify_transfer_result(result)
 
 
 def _verify_wealth_order(result):
-    from storage.config import pg02_enabled
+    from database import require_postgres
+    from storage.pg04 import verify_result
 
-    if pg02_enabled():
-        from storage.pg04 import verify_result
-
-        return verify_result(result)
-    data = result.data
-    required = {
-        "order_id",
-        "order_type",
-        "product_id",
-        "holding_id",
-        "card_id",
-        "amount",
-        "principal_after",
-        "card_balance_after",
-    }
-    if not isinstance(data, dict) or not required <= set(data):
-        return False, "理财结果缺少关键字段。"
-    connection = get_connection()
-    try:
-        order = connection.execute(
-            "SELECT * FROM wealth_orders WHERE order_id = %s", (data["order_id"],)
-        ).fetchone()
-        holding = connection.execute(
-            "SELECT principal_cents FROM wealth_holdings WHERE holding_id = %s",
-            (data["holding_id"],),
-        ).fetchone()
-        card = connection.execute(
-            "SELECT balance_cents FROM cards WHERE card_id = %s", (data["card_id"],)
-        ).fetchone()
-        expected_principal = _yuan_value_to_cents(data["principal_after"])
-        expected_balance = _yuan_value_to_cents(data["card_balance_after"])
-        verified = (
-            order is not None
-            and holding is not None
-            and card is not None
-            and order["status"] == "completed"
-            and order["order_type"] == data["order_type"]
-            and order["product_id"] == data["product_id"]
-            and order["holding_id"] == data["holding_id"]
-            and order["card_id"] == data["card_id"]
-            and order["amount_cents"] == _yuan_value_to_cents(data["amount"])
-            and order["principal_after_cents"] == expected_principal
-            and order["card_balance_after_cents"] == expected_balance
-            and holding["principal_cents"] == expected_principal
-            and card["balance_cents"] == expected_balance
-        )
-        return verified, "模拟理财订单、持仓本金和银行卡余额核验完成。"
-    finally:
-        connection.close()
+    require_postgres()
+    return verify_result(result)
 
 
 def _register_wealth_tools(registry, now_provider, wealth_order_id_provider):
@@ -631,46 +556,43 @@ def _register_transfer_tool(registry, now_provider, transfer_id_provider):
 
 
 def _register_analysis_tools(registry):
-    from storage.config import pg02_enabled
+    from data_query import QueryBatch, read_tool as read_data
 
-    if pg02_enabled():
-        from data_query import QueryBatch, read_tool as read_data
-
-        registry.register(
-            ToolSpec(
-                name="query_data",
-                description="通用只读查询计划；仅服务端编译SQL，来源/时间/商户/金额/分组/比较严格限界。自然语言入口优先通过route_conversation提交完整目标。直接工具不能使用current_document，须提供已核实document_id。金额单位整数分，不能填owner或SQL。",
-                argument_model=QueryBatch,
-                risk=ToolRisk.READ_ONLY,
-                execute=read_data,
-                result_data_type=dict,
-            )
+    registry.register(
+        ToolSpec(
+            name="query_data",
+            description="通用只读查询计划；仅服务端编译SQL，来源/时间/商户/金额/分组/比较严格限界。自然语言入口优先通过route_conversation提交完整目标。直接工具不能使用current_document，须提供已核实document_id。金额单位整数分，不能填owner或SQL。",
+            argument_model=QueryBatch,
+            risk=ToolRisk.READ_ONLY,
+            execute=read_data,
+            result_data_type=dict,
         )
-        from billvision.models import Query as UploadedBillQuery
+    )
+    from billvision.models import Query as UploadedBillQuery
 
-        def read_uploaded_bills(args, principal=None):
-            from features import enabled
+    def read_uploaded_bills(args, principal=None):
+        from features import enabled
 
-            if not enabled("billvision"):
-                return dict(
-                    success=False,
-                    error_code="billvision_disabled",
-                    message="上传账单查询未启用",
-                )
-            from billvision.service import read_tool
-
-            return read_tool(args, principal)
-
-        registry.register(
-            ToolSpec(
-                name="query_uploaded_bills",
-                description="只读本人已确认上传图片中的账单，非银行流水。查看本人所有已确认上传账单时document_id=null或省略，直接查询全部已确认批次，无需让用户选择某一份；仅“这张/刚上传”才从服务端选择上下文取document_id。日期和商户都是可选过滤：未提日期时start/end_exclusive=null表示上传记录的全部日期，不需要追问月份；未提商户时merchant=null。有明确日期则使用[start,end_exclusive)，商户精确过滤。购买、退款、其他收入分列，不推断整月覆盖，不合并银行流水。不得确认导入或付款。",
-                argument_model=UploadedBillQuery,
-                risk=ToolRisk.READ_ONLY,
-                execute=read_uploaded_bills,
-                result_data_type=dict,
+        if not enabled("billvision"):
+            return dict(
+                success=False,
+                error_code="billvision_disabled",
+                message="上传账单查询未启用",
             )
+        from billvision.service import read_tool
+
+        return read_tool(args, principal)
+
+    registry.register(
+        ToolSpec(
+            name="query_uploaded_bills",
+            description="只读本人已确认上传图片中的账单，非银行流水。查看本人所有已确认上传账单时document_id=null或省略，直接查询全部已确认批次，无需让用户选择某一份；仅“这张/刚上传”才从服务端选择上下文取document_id。日期和商户都是可选过滤：未提日期时start/end_exclusive=null表示上传记录的全部日期，不需要追问月份；未提商户时merchant=null。有明确日期则使用[start,end_exclusive)，商户精确过滤。购买、退款、其他收入分列，不推断整月覆盖，不合并银行流水。不得确认导入或付款。",
+            argument_model=UploadedBillQuery,
+            risk=ToolRisk.READ_ONLY,
+            execute=read_uploaded_bills,
+            result_data_type=dict,
         )
+    )
     from analysis_service import CATALOG, analyze, verify_result
 
     registry.enforce_read_permissions = True

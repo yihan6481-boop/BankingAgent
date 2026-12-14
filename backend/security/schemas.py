@@ -211,38 +211,6 @@ class PolicyDecision(StrictSecurityModel):
         }
 
 
-class AuthorizationContext(StrictSecurityModel):
-    """Proof that a specific write action was authorized and consumed.
-
-    Instances are produced **only** by the security layer.  They are never
-    accepted from an LLM response, an API body or a service default value.
-    """
-
-    authorization_id: str = Field(min_length=8, max_length=64)
-    principal_id: str = Field(min_length=1, max_length=64)
-    user_id: int = Field(ge=0)
-    session_id: str = Field(min_length=1, max_length=64)
-    action: str = Field(min_length=1, max_length=64)
-    action_digest: str = Field(min_length=16, max_length=128)
-    permission_level: PermissionLevel
-    policy_version: str = Field(min_length=1, max_length=32)
-    decision_id: str = Field(min_length=8, max_length=64)
-    challenge_id: str | None = Field(default=None, max_length=64)
-    strong_auth_method: AuthenticationMethod = "confirmation"
-    issued_at: datetime
-    consumed: bool = False
-    consumed_at: datetime | None = None
-
-    @field_validator("issued_at", "consumed_at")
-    @classmethod
-    def require_timezone(cls, value):
-        if value is None:
-            return value
-        if value.tzinfo is None or value.utcoffset() is None:
-            raise ValueError("授权时间必须包含时区")
-        return value
-
-
 class ChallengePublicView(StrictSecurityModel):
     """Client-visible challenge state.  Never contains the OTP value."""
 
@@ -290,25 +258,6 @@ class RestrictionStatus(StrictSecurityModel):
             return value
         if value.tzinfo is None or value.utcoffset() is None:
             raise ValueError("限制时间必须包含时区")
-        return value
-
-
-class BreakerStatus(StrictSecurityModel):
-    tool: str
-    state: BreakerState
-    failure_count: int = Field(ge=0)
-    opened_at: datetime | None = None
-    open_until: datetime | None = None
-    half_open_probes: int = Field(default=0, ge=0)
-    last_error_code: str | None = Field(default=None, max_length=64)
-
-    @field_validator("opened_at", "open_until")
-    @classmethod
-    def require_timezone(cls, value):
-        if value is None:
-            return value
-        if value.tzinfo is None or value.utcoffset() is None:
-            raise ValueError("熔断时间必须包含时区")
         return value
 
 

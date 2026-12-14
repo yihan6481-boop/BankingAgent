@@ -12,7 +12,7 @@ from threading import RLock
 
 from .config import DEFAULT_SECURITY_CONFIG, SecurityConfig, load_security_config
 from .restrictions import SecurityRestrictions
-from .strong_auth import MockOTPProvider, StrongAuthService
+from .strong_auth import MockOTPProvider
 from .executor import SecurityExecutionGateway
 from .policy import RiskEngine
 

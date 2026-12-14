@@ -14,18 +14,15 @@ from image_input import VisionError, decode_image
 from lifecycle.store import TaskError
 
 from .errors import PaymentError
-from .models import DIGEST, Extraction, digest_payload, field_reasons, selected_amount_cents
+from .models import Extraction, digest_payload, field_reasons, selected_amount_cents
 from .service import (
     Jsonb,
     audit,
     begin_request,
-    check_connection,
     finish_request,
     iso,
     mask_account,
     now,
-    recipient_fingerprint,
-    resolve_selected,
     sha256_json,
     transaction,
 )
@@ -274,14 +271,6 @@ def _task_status(connection, task_id):
         "SELECT status FROM pg02.lifecycle_tasks WHERE task_id=%s", (task_id,)
     ).fetchone()
     return None if row is None else row["status"]
-
-
-def _preparations(connection, document_id):
-    return connection.execute(
-        """SELECT * FROM payments.preparations
-        WHERE document_id=%s ORDER BY created_at""",
-        (document_id,),
-    ).fetchall()
 
 
 def _links(connection, document_id):
@@ -688,7 +677,7 @@ def restore_masked_accounts(stored, incoming):
     value = incoming.model_dump(mode="json")
     stored_value = stored.model_dump(mode="json")
     stored_accounts = stored_value.get("payee_accounts") or []
-    for index, account in enumerate(value.get("payee_accounts") or []):
+    for account in value.get("payee_accounts") or []:
         number = (account.get("account_number") or {}).get("value")
         if not number or not re.fullmatch(r"\*+[0-9]{4}", str(number)):
             continue
@@ -1090,15 +1079,3 @@ def delete(principal, document_id, revision):
         )
         audit(connection, "document.delete", document_id=document_id, revision=revision)
         return dict(document_id=document_id, deleted=True)
-
-
-def plan_review(document_id, revision, kind, extraction, selected_item_ids, selected_payee_index):
-    """Read-only helper used by tests and contract examples."""
-    digest = review_digest(
-        document_id, revision, kind, extraction, selected_item_ids, selected_payee_index
-    )
-    return dict(
-        digest=digest,
-        blocking=readiness(extraction, selected_item_ids, selected_payee_index),
-        amount_cents=selected_amount_cents(extraction, selected_item_ids),
-    )

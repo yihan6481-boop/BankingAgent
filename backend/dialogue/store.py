@@ -2,7 +2,6 @@
 
 from contextlib import contextmanager
 import hashlib
-import json
 from uuid import uuid4
 from psycopg.types.json import Jsonb
 from storage.pg02 import current_context, store as pg_store

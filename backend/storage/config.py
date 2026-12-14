@@ -57,34 +57,6 @@ def pg02_enabled():
     return os.environ.get("BA_STORAGE_BACKEND", "postgres").strip().lower() in {"pg02", "postgres"}
 
 
-def pg02_unsupported_request(text):
-    """Bounded capability guard, independent of an omitted model plan step.
-
-    This is not a general Chinese intent classifier. Explicit business requests
-    outside the transfer slice fail closed. Quoted remarks and negative clauses
-    do not become business actions.
-    """
-    import re
-
-    probe = re.sub(r'[“"「].*?[”"」]', "", text)
-    probe = re.sub(r"备注(?:为|是|：|:).+?(?=[，。；;]|$)", "", probe)
-    clauses = re.split(r"[，。；;]|然后|并且|以及|但是|但|之后", probe)
-    unsupported = re.compile(
-        r"(?:购买|申购|买|赎回|查询|查看|查|取消|分析|统计).{0,10}"
-        r"(?:贷款|画像)|人脸|向量库"
-    )
-    return any(
-        unsupported.search(c)
-        and not re.match(r"^\s*(?:本轮|这轮|也)?(?:不需要|不要|不用|不必|不)", c)
-        for c in clauses
-    )
-
-
-def require_sqlite_application():
-    """Retired backend; retained symbol makes old callers fail explicitly."""
-    raise StorageError(Code.CONFIG)
-
-
 @dataclass(frozen=True)
 class PostgresConfig:
     dsn: str = field(repr=False)

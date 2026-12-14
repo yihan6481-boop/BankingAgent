@@ -1,7 +1,6 @@
 """Model projection is an allowlist. Confirmation material belongs only to UI."""
 
 import json
-import re
 from security.redaction import redact
 
 # Only these reviewed business fields cross the model boundary. Nested free text

@@ -3,7 +3,6 @@
 import json
 import hashlib
 from copy import deepcopy
-from .prompt import SYSTEM
 from .projection import project
 
 

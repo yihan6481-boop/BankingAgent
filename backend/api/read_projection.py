@@ -43,7 +43,7 @@ _SUB_STATUS = {
     "active": "active",
     "cancelled": "cancelled",
 }
-_SWITCH = {"已开启": True, "已关闭": False, True: True, False: False, 1: True, 0: False}
+_SWITCH = {"已开启": True, "已关闭": False, True: True, False: False}
 
 
 def _normalize_card(item):

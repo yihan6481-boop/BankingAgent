@@ -3,16 +3,14 @@
 from contextlib import contextmanager
 from functools import wraps
 
+from database import require_postgres
+
 
 @contextmanager
 def snapshot():
-    from .config import pg02_enabled
-
-    if not pg02_enabled():
-        yield
-        return
     from .pg02 import read_snapshot
 
+    require_postgres()
     with read_snapshot():
         yield
 
@@ -20,16 +18,14 @@ def snapshot():
 def financial_read(function):
     @wraps(function)
     def run(*args, **kwargs):
-        from .config import pg02_enabled
-
-        if not pg02_enabled():
-            return function(*args, **kwargs)
         # Pool acquisition/BEGIN can fail before the service's own try block.
         import psycopg
         from .errors import StorageError
+        from .pg02 import read_snapshot
 
+        require_postgres()
         try:
-            with snapshot():
+            with read_snapshot():
                 return function(*args, **kwargs)
         except (StorageError, psycopg.Error):
             return dict(

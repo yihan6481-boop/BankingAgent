@@ -288,8 +288,6 @@ export const payments = {
   },
   resolve: async (sid: string, selector: RecipientSelector, requestId = clientRequestId()) =>
     resolutionOf(await request(`${me}/recipient-resolutions`, sid, 'POST', { client_request_id: requestId, selector })),
-  getResolution: async (sid: string, id: string) =>
-    resolutionOf(await request(`${me}/recipient-resolutions/${encodeURIComponent(id)}`, sid)),
   selectCandidate: async (sid: string, resolution: RecipientResolution, candidateId: string, requestId = clientRequestId()) =>
     resolutionOf(await request(`${me}/recipient-resolutions/${encodeURIComponent(resolution.resolution_id)}/select`, sid, 'POST', {
       client_request_id: requestId, revision: resolution.revision, candidate_id: candidateId,

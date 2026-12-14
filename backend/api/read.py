@@ -167,12 +167,6 @@ WRITE_OPERATION_NAMES = {
     "redeem_wealth_product",
 }
 
-# 赛题例外：需要明确授权的只读查询
-AUTHORIZATION_REQUIRED_READS = {
-    "get_active_subscriptions",
-    "get_monthly_subscription_cost",
-}
-
 
 def _service_result_to_tool_result(value) -> ToolResult:
     if not isinstance(value, dict):
@@ -201,44 +195,9 @@ class ReadOnlyService:
     def __init__(self, policy: RiskEngine | None = None):
         self.policy = policy or RiskEngine()
 
-    def tool_names(self):
-        return sorted(READ_SPECS)
-
-    def validate_arguments(self, name: str, arguments: dict):
-        spec = READ_SPECS.get(name)
-        if spec is None:
-            return None, _failure("", "not_found", "unknown_tool", f"没有名为 {name} 的只读查询。")
-        try:
-            return spec.argument_model.model_validate(dict(arguments or {})), None
-        except ValidationError:
-            return None, _failure(
-                "", "validation_failed", "invalid_arguments", "只读查询参数校验失败"
-            )
-
     def policy_action(self, name: str) -> str | None:
         spec = READ_SPECS.get(name)
         return spec.policy_action if spec else None
-
-    def policy_requires_authorization(self, name: str, principal: Principal) -> bool:
-        if name not in AUTHORIZATION_REQUIRED_READS:
-            return False
-        try:
-            decision = self.policy.evaluate(name, principal, {})
-        except PolicyError:
-            # 缺少安全事实时按最严格的解释处理：仍然要求显式授权。
-            return True
-        return decision.requires_confirmation
-
-    def execute_validated(self, name: str, validated, principal: Principal | None):
-        spec = READ_SPECS[name]
-        return self._finish(
-            name,
-            spec,
-            _service_result_to_tool_result(
-                _protected_read(name, lambda: spec.execute(validated, principal=principal))
-            ),
-            arguments=validated.model_dump(mode="json"),
-        )
 
     def _finish(self, name: str, spec: ReadSpec, result: ToolResult, session_id="", arguments=None):
         if not result.success:
@@ -290,9 +249,11 @@ class ReadOnlyService:
 
     def run(self, session_id: SessionID, body: ReadRequest, principal: Principal | None = None):
         name = body.tool.strip()
-        from storage.config import pg02_enabled as enabled, PG02_SUPPORTED_TOOLS as SUPPORTED_TOOLS
+        from database import require_postgres
+        from storage.config import PG02_SUPPORTED_TOOLS
 
-        if enabled() and name not in SUPPORTED_TOOLS:
+        require_postgres()
+        if name not in PG02_SUPPORTED_TOOLS:
             return _failure(
                 session_id,
                 "validation_failed",

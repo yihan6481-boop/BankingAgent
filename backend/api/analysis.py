@@ -16,7 +16,7 @@ from analysis_models import (
     AnalysisResult,
     QueryArgs,
 )
-from analysis_service import CATALOG, analyze
+from analysis_service import CATALOG
 from analysis_models import ProductComparison
 from execution.tool_registry import build_default_registry
 from execution.tool_router import ToolRouter
@@ -163,16 +163,11 @@ public_router = APIRouter(
 
 @public_router.post("/products/compare", response_model=ProductComparison)
 def public_comparison(body: CompareArgs):
-    from storage.config import pg02_enabled
+    from database import require_postgres
+    from storage.application import public_comparison as pg_compare
 
-    if pg02_enabled():
-        from storage.application import public_comparison as pg_compare
-
-        return pg_compare(body)
-    value = analyze("compare_wealth_products", body)
-    if not value["success"]:
-        raise HTTPException(422, value["error_code"])
-    return value["data"]
+    require_postgres()
+    return pg_compare(body)
 
 
 def present_analysis(session_id, session, reply=None, *, entries=(), message=None, code=None):

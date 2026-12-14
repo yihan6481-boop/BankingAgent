@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, Response
 from pydantic import Field, StrictStr, StrictInt
 
 from contracts import StrictModel
-from security.schemas import Principal, ChallengePublicView, AuditRecord
+from security.schemas import Principal, ChallengePublicView
 from security.totp import independent_protocol
 from security.service import get_security_services
 from security.strong_auth import StrongAuthError
@@ -24,7 +24,7 @@ from lifecycle.models import (
 )
 from lifecycle.routes import create, perform, session_for
 from lifecycle.service import public
-from lifecycle.store import TaskStore, digest
+from lifecycle.store import TaskStore
 from api.runtime import get_runtime
 
 
@@ -116,7 +116,7 @@ class SecureProblem(StrictModel):
 Problem = SecureProblem
 
 
-from lifecycle.views import Preview, SecureTaskResponse, task_response
+from lifecycle.views import SecureTaskResponse, task_response
 
 # Preserve the adapter's local export while keeping the historical OpenAPI
 # TaskResponse schema name stable for existing clients.

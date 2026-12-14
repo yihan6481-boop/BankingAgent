@@ -1,9 +1,9 @@
-"""从 SQLite 查询订阅并管理商户自动扣款授权（V0.7.0：归属 + 授权上下文）。"""
+"""从 PostgreSQL 查询订阅并管理商户自动扣款授权（V0.7.0：归属 + 授权上下文）。"""
 
 from storage.errors import StorageError
 import json
-from datetime import datetime, timezone
 
+from card_service import card_exists
 from database import get_connection
 from storage.errors import CommitUnknown
 from utils import cents_to_yuan, make_result
@@ -18,18 +18,6 @@ from security.write_context import (
     owner_scope,
     write_audit,
 )
-
-
-def _card_exists(connection, card_id, scope):
-    if card_id is None:
-        return True
-    return (
-        connection.execute(
-            "SELECT 1 FROM cards WHERE card_id = %s AND owner_id = %s",
-            (card_id, scope),
-        ).fetchone()
-        is not None
-    )
 
 
 def _get_subscription(connection, subscription_id, scope):
@@ -97,7 +85,7 @@ def get_active_subscriptions(card_id=None, principal: Principal | None = None):
     try:
         connection = get_connection()
         scope = owner_scope(principal)
-        if not _card_exists(connection, card_id, scope):
+        if not card_exists(connection, card_id, scope):
             return make_result(False, "指定的银行卡不存在")
         items = [_safe_subscription(row) for row in _active_rows(connection, card_id, scope)]
         if not items:
@@ -115,7 +103,7 @@ def get_monthly_subscription_cost(card_id=None, principal: Principal | None = No
     try:
         connection = get_connection()
         scope = owner_scope(principal)
-        if not _card_exists(connection, card_id, scope):
+        if not card_exists(connection, card_id, scope):
             return make_result(False, "指定的银行卡不存在")
         rows = _active_rows(connection, card_id, scope)
         # Accumulate the exact annual amount first; never multiply a rounded
@@ -181,15 +169,10 @@ def cancel_subscription(
 
         connection.rollback()
         connection.lock_owner()
-        from storage.config import pg02_enabled
+        from security.service import get_security_services
 
-        if pg02_enabled():
-            connection.financial = True
-        now = datetime.now(timezone.utc)
-        if pg02_enabled():
-            from security.service import get_security_services
-
-            now = get_security_services().identity._now()
+        connection.financial = True
+        now = get_security_services().identity._now()
         try:
             assert_write_authorization(
                 connection,

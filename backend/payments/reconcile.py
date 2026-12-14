@@ -8,7 +8,7 @@ as proof of payment.
 
 from __future__ import annotations
 
-from .documents import _digest, _document, _extraction, _obligation_for, _version, public_document
+from .documents import _digest, _document, _extraction, _obligation_for, public_document
 from .errors import PaymentError
 from .models import selected_amount_cents
 from .service import Jsonb, audit, begin_request, finish_request, iso, sha256_json, transaction

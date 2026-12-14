@@ -35,6 +35,18 @@ def _failure(error_code, message, data=None):
     return result
 
 
+def card_exists(connection, card_id, scope):
+    if card_id is None:
+        return True
+    return (
+        connection.execute(
+            "SELECT 1 FROM cards WHERE card_id = %s AND owner_id = %s",
+            (card_id, scope),
+        ).fetchone()
+        is not None
+    )
+
+
 def _get_card(connection, card_id):
     return connection.execute("SELECT * FROM cards WHERE card_id = %s", (card_id,)).fetchone()
 
@@ -90,37 +102,6 @@ def get_cards(principal: Principal | None = None):
             connection.close()
 
 
-def find_card_by_last_four(last_four, principal: Principal | None = None):
-    """通过四位尾号查询银行卡，不对同尾号卡片做默认选择。"""
-    last_four_text = str(last_four).strip()
-    if len(last_four_text) != 4 or not last_four_text.isdigit():
-        return make_result(False, "银行卡尾号必须是4位数字")
-
-    connection = None
-    try:
-        connection = get_connection()
-        rows = connection.execute(
-            "SELECT * FROM cards WHERE right(card_number, 4) = %s "
-            "AND owner_id = %s ORDER BY card_id",
-            (last_four_text, owner_scope(principal)),
-        ).fetchall()
-        matched_cards = [safe_card_info(row) for row in rows]
-        if not matched_cards:
-            return make_result(False, "未找到该尾号的银行卡")
-        if len(matched_cards) > 1:
-            return make_result(
-                True,
-                "找到多张相同尾号的银行卡，请根据银行卡编号选择",
-                matched_cards,
-            )
-        return make_result(True, "银行卡查询成功", matched_cards[0])
-    except StorageError:
-        return make_result(False, "银行卡查询失败，请稍后重试")
-    finally:
-        if connection is not None:
-            connection.close()
-
-
 def report_card_lost(
     card_id, principal: Principal | None = None, *, security_context=None, confirmed=None
 ):
@@ -159,15 +140,10 @@ def report_card_lost(
 
         connection.rollback()
         connection.lock_owner()
-        from storage.config import pg02_enabled
+        from security.service import get_security_services
 
-        if pg02_enabled():
-            connection.financial = True
-        now = datetime.now(timezone.utc)
-        if pg02_enabled():
-            from security.service import get_security_services
-
-            now = get_security_services().identity._now()
+        connection.financial = True
+        now = get_security_services().identity._now()
         try:
             assert_write_authorization(
                 connection,
@@ -282,15 +258,10 @@ def _apply_daily_limit(
 ):
     connection.rollback()
     connection.lock_owner()
-    from storage.config import pg02_enabled
+    from security.service import get_security_services
 
-    if pg02_enabled():
-        connection.financial = True
-    now = datetime.now(timezone.utc)
-    if pg02_enabled():
-        from security.service import get_security_services
-
-        now = get_security_services().identity._now()
+    connection.financial = True
+    now = get_security_services().identity._now()
     # 归属校验必须先于授权校验：跨用户资源应报为不存在而不是权限异常。
     card = connection.execute(
         "SELECT * FROM cards WHERE card_id = %s AND owner_id = %s",
