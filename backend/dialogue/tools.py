@@ -313,6 +313,10 @@ def descriptions():
         from recall_bridge.dialogue import DESCRIPTIONS as memory_descriptions
 
         result.update(memory_descriptions)
+    if enabled("rag"):
+        from rag.dialogue import DESCRIPTIONS as rag_descriptions
+
+        result.update(rag_descriptions)
     return result
 
 
@@ -399,6 +403,7 @@ def is_read_tool(name):
             "memory_read",
             "memory_profile",
             "memory_operation",
+            "kb_search",
         }
     )
 
@@ -535,8 +540,8 @@ def _execute_guarded(name, args, p, sid):
         raise TaskError("feature_disabled")
     if name.startswith("memory_") and name not in memory_descriptions:
         raise TaskError("feature_disabled")
-    if scope and name in DESCRIPTIONS:
-        DESCRIPTIONS[name][0].model_validate(args)
+    if scope and name in available:
+        available[name][0].model_validate(args)
         if name == "dialogue_source_read":
             parsed = SourceRead.model_validate(args)
             cid, tid, call_id = scope
@@ -707,6 +712,10 @@ def _execute_direct_tool(name, p, sid, parsed, values):
         from assistance.risk import report
 
         return feedback(data=report(values, p, sid))
+    if name == "kb_search":
+        from rag.dialogue import execute as rag_execute
+
+        return rag_execute(values)
     if name in {
         "transfer_create",
         "task_prepare",
@@ -745,9 +754,10 @@ def _execute_direct_tool(name, p, sid, parsed, values):
 
 
 def _execute(name, args, p, sid):
-    if name not in DESCRIPTIONS:
+    available = descriptions()
+    if name not in available:
         return feedback("unsupported", "unknown_tool")
-    model = DESCRIPTIONS[name][0]
+    model = available[name][0]
     parsed = model.model_validate(args)
     values = parsed.model_dump(mode="json", exclude_unset=True)
     direct_result = _execute_direct_tool(name, p, sid, parsed, values)

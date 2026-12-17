@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useDialogue } from './store/useDialogue'
 import { DialogueState } from './components/DialogueState'
 import { useChat } from './store/useChat'
@@ -8,6 +8,7 @@ import { SecureActionCard } from './components/SecureActionCard'
 import { FactorPanel } from './components/FactorPanel'
 import { TasksPanel } from './components/TasksPanel'
 import { MemoryPanel } from './components/MemoryPanel'
+import { KnowledgeBasePanel } from './components/KnowledgeBasePanel'
 import { BusinessPanel } from './components/BusinessPanel'
 import { BillVisionPanel } from './components/BillVisionPanel'
 import { api } from './api'
@@ -21,14 +22,16 @@ import { buildStatusLayers } from './components/statusModel'
 import { factorRecovery } from './components/factorRecovery'
 import { FactorBindingGuide } from './components/FactorBindingGuide'
 import { PaymentsHub } from './components/payments/PaymentsHub'
-import type { TaskView } from './integrationTypes'
-import { request } from './api/client'
+import type { SecureTask, TaskView } from './integrationTypes'
+import { ApiError, request } from './api/client'
 import { PaymentActionCard, PaymentSecurityCenter } from './components/PaymentSecurity'
 import type { PaymentSecurityStatus } from './components/PaymentSecurity'
 import { SmartTransfer } from './components/SmartTransfer'
 import { ProductCatalog } from './components/ProductCatalog'
 import { SupportPage } from './components/SupportPage'
 import { BrandMark } from './components/BrandMark'
+import type { RecipientSummary } from './components/PreviewIdentity'
+import { cancellationMessage, CANCEL_UNCONFIRMED } from './components/taskCancellation'
 import { FaultNotice } from './components/FaultNotice'
 import { useMobileViewport } from './hooks/useMobileViewport'
 import { useTheme } from './hooks/useTheme'
@@ -42,6 +45,7 @@ type Tab =
   | 'business'
   | 'tasks'
   | 'memory'
+  | 'kb'
   | 'security'
   | 'billvision'
   | 'payments'
@@ -53,6 +57,10 @@ type CapabilityStatus = {
   ocr_enabled: boolean
   ocr_reason: string
   memory_configured: boolean
+  voice_available?: boolean
+  assistance_available?: boolean
+  billvision_available?: boolean
+  rag_available?: boolean
 }
 
 const serviceReason = (code: string) =>
@@ -78,6 +86,7 @@ const TITLES: Record<Tab, string> = {
   business: '银行业务',
   tasks: '待办与回执',
   memory: '记忆与偏好',
+  kb: '知识库',
   security: '安全中心',
   billvision: '识图记账',
   payments: '单据核对与转账',
@@ -99,23 +108,30 @@ function BankingWorkspace({ ctrl }: { ctrl: ReturnType<typeof useChat> }) {
     void syncBank(true)
   }, [syncBank])
   const [paidStatus, setPaidStatus] = useState<CapabilityStatus | null>(null)
+  const [capabilityState, setCapabilityState] = useState<'loading' | 'ready' | 'unknown'>('loading')
+  const [capabilityRetry, setCapabilityRetry] = useState(0)
+  const capabilitiesChecked = capabilityState === 'ready'
+  const recognitionAvailable = capabilitiesChecked && paidStatus?.ocr_enabled !== false
+  const capabilityPendingCopy = capabilityState === 'unknown' ? '服务状态未能核实。' : '正在读取服务状态…'
   const dialogue = useDialogue(active, invalidateSession, syncBankAfterDialogue)
 
   useEffect(() => {
+    if (!active?.valid || dialogue.busy) return
     let live = true
-    if (active?.valid && !dialogue.busy) {
-      void request<CapabilityStatus>(`/me/mobile/capabilities`, active.id)
-        .then(v => {
-          if (live) setPaidStatus(v)
-        })
-        .catch(() => {})
-    } else if (!active?.valid) {
-      setPaidStatus(null)
-    }
-    return () => {
-      live = false
-    }
-  }, [active?.id, active?.valid, dialogue.busy])
+    void request<CapabilityStatus>('/me/mobile/capabilities', active.id)
+      .then(value => {
+        if (!live) return
+        setPaidStatus(value)
+        setCapabilityState('ready')
+      })
+      .catch(error => {
+        if (!live) return
+        if (error instanceof ApiError && error.status === 401) invalidateSession(active.id)
+        setPaidStatus(null)
+        setCapabilityState('unknown')
+      })
+    return () => { live = false }
+  }, [active?.id, active?.valid, dialogue.busy, capabilityRetry, invalidateSession])
 
   const [online, setOnline] = useState(navigator.onLine)
   const [support, setSupport] = useState<{ automation_paused: boolean; state: string } | null>(null)
@@ -131,7 +147,7 @@ function BankingWorkspace({ ctrl }: { ctrl: ReturnType<typeof useChat> }) {
   }, [])
 
   useEffect(() => {
-    if (!active?.valid) return
+    if (!active?.valid || !capabilitiesChecked || paidStatus?.assistance_available === false) return
     let live = true
     void request<{ automation_paused: boolean; state: string }>('/me/mobile/support', active.id)
       .then(value => {
@@ -141,7 +157,7 @@ function BankingWorkspace({ ctrl }: { ctrl: ReturnType<typeof useChat> }) {
     return () => {
       live = false
     }
-  }, [active?.id, active?.valid])
+  }, [active?.id, active?.valid, capabilitiesChecked, paidStatus?.assistance_available])
 
   const [quick, setQuick] = useState(false)
   const [billBusy, setBillBusy] = useState(false)
@@ -184,6 +200,20 @@ function BankingWorkspace({ ctrl }: { ctrl: ReturnType<typeof useChat> }) {
   const [drawer, setDrawer] = useState(false)
   const [services, setServices] = useState(false)
   const [attachments, setAttachments] = useState(false)
+  const [cancelFeedback, setCancelFeedback] = useState<{
+    sid: string; cid: string; taskId: string; source: 'inspector' | 'tasks' | 'dialogue'; message: string; goal?: string
+  } | null>(null)
+  const [cancelLocks, setCancelLocks] = useState<Record<string, number>>({})
+  const [checkingCancellation, setCheckingCancellation] = useState(false)
+  const cancelRequest = useRef<symbol | null>(null)
+  const cancelContext = useRef({ sid: active?.id ?? '', cid: dialogue.cid, quick })
+  cancelContext.current = { sid: active?.id ?? '', cid: dialogue.cid, quick }
+  useEffect(() => {
+    setCancelFeedback(null)
+    setRequestedTaskId('')
+    return () => { cancelRequest.current = null }
+  }, [active?.id, dialogue.cid, quick])
+  const [requestedTaskId, setRequestedTaskId] = useState('')
   const [taskOpen, setTaskOpen] = useState(false)
   const [inspectorCollapsed, setInspectorCollapsed] = useState(false)
   const [invoiceDocument, setInvoiceDocument] = useState('')
@@ -208,9 +238,24 @@ function BankingWorkspace({ ctrl }: { ctrl: ReturnType<typeof useChat> }) {
 
   // Auto-open inspector on desktop when a new active task arrives
   const hasActiveTask = !!currentTask && !['completed', 'cancelled', 'failed'].includes(currentTask.task.status)
-  const activeTaskId = currentTask?.task.task.task_id
+  const mobileTaskReview = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    if (activeTaskId) setInspectorCollapsed(false)
+    if (taskOpen && tab === 'chat' && !isDesktop) {
+      mobileTaskReview.current?.scrollIntoView({block: 'start'})
+      mobileTaskReview.current?.focus({preventScroll: true})
+    }
+  }, [taskOpen, tab, isDesktop])
+  const activeTaskId = currentTask?.task.task.task_id
+  const taskAmount = currentTask?.preview?.requested_arguments.amount
+  const [recipient, setRecipient] = useState<RecipientSummary | null>(null)
+  const recipientId = currentTask?.preview?.requested_arguments.recipient_id
+  const matchedRecipient = recipient && recipient.sid === active?.id && recipient.taskId === activeTaskId
+    && recipient.previewId === currentTask?.preview?.preview_id ? recipient.name : null
+  useEffect(() => {
+    if (activeTaskId) {
+      setInspectorCollapsed(false)
+      setTaskOpen(false)
+    }
   }, [activeTaskId])
 
   useEffect(() => {
@@ -357,6 +402,7 @@ function BankingWorkspace({ ctrl }: { ctrl: ReturnType<typeof useChat> }) {
   }
 
   const resumeFromRecovery = async (task: TaskView) => {
+    if (cancelLocks[task.task.task_id] !== undefined) return
     const out = await ctrl.taskAction(task, 'resume')
     setQuick(true)
     go('chat')
@@ -378,9 +424,110 @@ function BankingWorkspace({ ctrl }: { ctrl: ReturnType<typeof useChat> }) {
   const pendingTaskCount = ctrl.tasks.filter(t => !['completed', 'cancelled', 'failed'].includes(t.status)).length
   const showDesktopInspector = isDesktop && !authScreen && !!active && hasActiveTask && !inspectorCollapsed
 
+  const currentCancelFeedback = cancelFeedback?.sid === active?.id && cancelFeedback?.cid === dialogue.cid ? cancelFeedback : null
+
+  const beginCancellation = (taskId: string, source: NonNullable<typeof cancelFeedback>['source'], goal?: string) => {
+    const { sid, cid, quick } = cancelContext.current
+    const ownsDialogue = dialogue.captureScope()
+    const requestId = Symbol()
+    cancelRequest.current = requestId
+    setCancelFeedback(null)
+    return (message: string) => {
+      const current = cancelContext.current
+      if (cancelRequest.current === requestId && current.sid === sid && current.cid === cid &&
+        current.quick === quick && ownsDialogue()) setCancelFeedback({ sid, cid, taskId, source, message, goal })
+    }
+  }
+
+  const keepCancellationReadOnly = (taskId: string, revision: number) =>
+    setCancelLocks(previous => ({ ...previous, [taskId]: revision }))
+
+  const releaseCancellation = (taskId: string, revision: number) =>
+    setCancelLocks(previous => {
+      if (previous[taskId] !== revision) return previous
+      const next = { ...previous }
+      delete next[taskId]
+      return next
+    })
+
+  const checkCancellation = async (taskId: string, fromShortcut: boolean) => {
+    const revision = cancelLocks[taskId]
+    if (!active?.valid || revision === undefined || checkingCancellation) return
+    const ownsDialogue = dialogue.captureScope()
+    setCheckingCancellation(true)
+    try {
+      const exact = await request<SecureTask>(`/me/tasks/${encodeURIComponent(taskId)}`, active.id)
+      if (exact.task.task.task_id !== taskId || exact.task.revision < revision) return
+      if (exact.task.status === 'manual' && exact.task.reason?.includes('提交状态未知')) return
+      const latest = fromShortcut ? await ctrl.sync() : await dialogue.readTaskState()
+      if (!latest) return
+      const refreshed = latest.task?.task
+      if (refreshed?.task.task_id === taskId && refreshed.revision < exact.task.revision) return
+      releaseCancellation(taskId, revision)
+      setCancelFeedback(previous => previous?.taskId === taskId ? null : previous)
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) invalidateSession(active.id)
+      else if (ownsDialogue()) {
+        const message = error instanceof ApiError ? error.message : '读取原任务状态未完成，请稍后重试。'
+        if (fromShortcut) ctrl.setError(message)
+        else dialogue.setError(message)
+      }
+    } finally {
+      setCheckingCancellation(false)
+    }
+  }
+
+  const cancelTask = async (task: TaskView, fromShortcut = standaloneTask, values?: Record<string, unknown>, source: 'inspector' | 'tasks' = 'inspector') => {
+    const taskId = task.task.task_id
+    if (cancelLocks[taskId] !== undefined) return
+    const report = beginCancellation(taskId, source, task.task.contract.goal)
+    keepCancellationReadOnly(taskId, task.revision)
+    const result = await (fromShortcut ? ctrl.taskAction(task, 'cancel', values) : dialogue.act(task, 'cancel'))
+    const message = cancellationMessage(taskId, result?.task, task)
+    if (message !== CANCEL_UNCONFIRMED) {
+      if (fromShortcut) dialogue.recordCancellation(taskId, result?.task)
+      else if (active) ctrl.recordCancellation(active.id, taskId, result?.task)
+      releaseCancellation(taskId, task.revision)
+    }
+    report(message)
+    return result
+  }
+
+  const applyDialogueOperation = async (turnId: string, callId: string) => {
+    const call = dialogue.conv?.turns.find(turn => turn.id === turnId)?.calls.find(item => item.call_id === callId)
+    const target = call?.arguments?.reference
+    if (call?.name !== 'task_cancel' || typeof target !== 'string') return dialogue.applyOperation(turnId, callId)
+    if (cancelLocks[target] !== undefined) return
+    const before = dialogue.ui?.task?.task
+    const goal = before?.task.task_id === target ? before.task.contract.goal : undefined
+    const report = beginCancellation(target, 'dialogue', goal)
+    const revision = typeof call.arguments.revision === 'number' ? call.arguments.revision : 0
+    keepCancellationReadOnly(target, revision)
+    const result = await dialogue.applyOperation(turnId, callId)
+    const completed = result?.turns.find(turn => turn.id === turnId)?.calls.find(item => item.call_id === callId)
+    const output = completed?.resolution?.kind === 'explicit_action' && completed.resolution.state === 'completed'
+      ? completed.resolution.result?.data?.task : undefined
+    const message = cancellationMessage(target, output, before)
+    if (message !== CANCEL_UNCONFIRMED) {
+      if (active) ctrl.recordCancellation(active.id, target, output)
+      releaseCancellation(target, revision)
+    }
+    report(message)
+    return result
+  }
+
   const renderActiveTaskBody = () => {
     if (!active || !hasActiveTask || !currentTask) return null
     const state = currentState
+    if (cancelLocks[currentTask.task.task.task_id] !== undefined) return (
+      <CurrentTaskPanel state={state} busy={loading || checkingCancellation} onTasks={() => go('tasks')} layers={layers}>
+        <p className="task-notice" role="status">{CANCEL_UNCONFIRMED}</p>
+        <button className="secondary" disabled={loading || checkingCancellation}
+          onClick={() => void checkCancellation(currentTask.task.task.task_id, standaloneTask)}>
+          读取原任务状态
+        </button>
+      </CurrentTaskPanel>
+    )
     return (
       <>
         <CurrentTaskPanel state={currentState} busy={loading} onTasks={() => go('tasks')} layers={layers}>
@@ -404,10 +551,13 @@ function BankingWorkspace({ ctrl }: { ctrl: ReturnType<typeof useChat> }) {
                 state={state}
                 busy={loading}
                 onConfirm={standaloneTask ? ctrl.confirm : dialogue.confirm}
-                onCancel={t => (standaloneTask ? ctrl.taskAction(t, 'cancel') : dialogue.act(t, 'cancel'))}
+                onCancel={cancelTask}
+                onRecipient={setRecipient}
                 onResume={t => (standaloneTask ? ctrl.taskAction(t, 'resume') : dialogue.act(t, 'resume'))}
                 onSecurity={() => go('security')}
-                onSupport={() => go('support')}
+                onSupport={!capabilitiesChecked || paidStatus?.assistance_available === false ? undefined : () => go('support')}
+                assistanceAvailable={paidStatus?.assistance_available}
+                capabilitiesChecked={capabilitiesChecked}
                 onModify={() => go('tasks')}
                 onRefresh={() => (standaloneTask ? ctrl.sync(true) : dialogue.sync())}
               />
@@ -420,7 +570,8 @@ function BankingWorkspace({ ctrl }: { ctrl: ReturnType<typeof useChat> }) {
                 actionError={quick ? ctrl.actionError : dialogue.actionError}
                 onConfirm={standaloneTask ? ctrl.confirm : dialogue.confirm}
                 onVerify={standaloneTask ? ctrl.verify : dialogue.verify}
-                onCancel={t => (standaloneTask ? ctrl.taskAction(t, 'cancel') : dialogue.act(t, 'cancel'))}
+                onCancel={cancelTask}
+                onRecipient={setRecipient}
                 onResume={t => (standaloneTask ? ctrl.taskAction(t, 'resume') : dialogue.act(t, 'resume'))}
                 onSecurity={() => go('security')}
               />
@@ -482,6 +633,7 @@ function BankingWorkspace({ ctrl }: { ctrl: ReturnType<typeof useChat> }) {
                 </div>
               </div>
 
+              <div className="sidebar-sections" tabIndex={0} role="group" aria-label="工作台和银行业务">
               <nav className="sidebar-group" aria-label="核心工作区">
                 <div className="sidebar-group-label">工作台</div>
                 {(
@@ -521,7 +673,7 @@ function BankingWorkspace({ ctrl }: { ctrl: ReturnType<typeof useChat> }) {
                   onClick={() => go('payments')}
                 >
                   <MobileIcon name="camera" size={18} />
-                  <span>单据识图</span>
+                  <span>{paidStatus?.ocr_enabled === false ? '单据核对' : '单据识图'}</span>
                 </button>
                 <button
                   type="button"
@@ -558,6 +710,15 @@ function BankingWorkspace({ ctrl }: { ctrl: ReturnType<typeof useChat> }) {
                 </button>
                 <button
                   type="button"
+                  className={`sidebar-nav-item ${tab === 'kb' ? 'selected' : ''}`}
+                  aria-current={tab === 'kb' ? 'page' : undefined}
+                  onClick={() => go('kb')}
+                >
+                  <MobileIcon name="book" size={18} weight={tab === 'kb' ? 'fill' : 'regular'} />
+                  <span>知识库</span>
+                </button>
+                <button
+                  type="button"
                   className={`sidebar-nav-item ${tab === 'support' ? 'selected' : ''}`}
                   onClick={() => go('support')}
                 >
@@ -565,6 +726,7 @@ function BankingWorkspace({ ctrl }: { ctrl: ReturnType<typeof useChat> }) {
                   <span>人工客服</span>
                 </button>
               </nav>
+              </div>
 
               <div className="sidebar-footer">
                 {hasActiveTask && inspectorCollapsed && (
@@ -676,6 +838,27 @@ function BankingWorkspace({ ctrl }: { ctrl: ReturnType<typeof useChat> }) {
                   <button onClick={() => ctrl.setError('')}>收起</button>
                 </div>
               )
+            )}
+
+            {currentCancelFeedback && currentCancelFeedback.source !== 'tasks' && tab !== 'tasks' && (
+              <div className="task-notice task-cancellation-notice" role="status">
+                <span>{currentCancelFeedback.goal || `原任务（编号尾号 ${currentCancelFeedback.taskId.slice(-6)}）`}。{currentCancelFeedback.message}</span>
+                <button className="secondary" onClick={() => {
+                  setRequestedTaskId(currentCancelFeedback.taskId)
+                  go('tasks')
+                }}>查看原任务与回执</button>
+                <button className="text-button" aria-label="收起取消结果" onClick={() => setCancelFeedback(null)}>收起</button>
+              </div>
+            )}
+
+            {active?.valid && capabilityState === 'unknown' && (
+              <div className="task-notice task-cancellation-notice" role="status">
+                <span>暂时无法核实可选服务的状态。你仍可手工办理、查看历史和完成安全验证。</span>
+                <button className="secondary" onClick={() => {
+                  setCapabilityState('loading')
+                  setCapabilityRetry(value => value + 1)
+                }}>重试读取服务状态</button>
+              </div>
             )}
 
             {drawer && (
@@ -880,6 +1063,9 @@ function BankingWorkspace({ ctrl }: { ctrl: ReturnType<typeof useChat> }) {
                         <ChatPanel
                           key={active.id + ':' + dialogue.cid}
                           sid={active.id}
+                          serverVoiceAvailable={paidStatus?.voice_available}
+                          recognitionAvailable={recognitionAvailable}
+                          capabilitiesChecked={capabilitiesChecked}
                           voiceScope={dialogue.cid + ':' + quick}
                           onReadingChange={setReading}
                           onHistory={() => setDrawer(true)}
@@ -913,15 +1099,18 @@ function BankingWorkspace({ ctrl }: { ctrl: ReturnType<typeof useChat> }) {
                                 <button
                                   className="active-task-strip"
                                   aria-expanded={taskOpen}
+                                  aria-controls="mobile-task-review"
                                   onClick={() => setTaskOpen(!taskOpen)}
                                 >
                                   <MobileIcon name="shield" size={18} weight="fill" />
                                   <span>
-                                    {currentTask?.preview ? '待确认操作' : '进行中任务'} · {currentTask?.task.task.contract.goal || '查看进度与核对'}
+                                    {recipientId != null && taskOpen
+                                      ? matchedRecipient || '收款人编号 ' + String(recipientId)
+                                      : (currentTask?.preview ? '待确认操作' : '进行中任务') + ' · ' + (currentTask?.task.task.contract.goal || '查看进度与核对')}
                                   </span>
+                                  {taskAmount != null && <strong className="active-task-amount">¥{String(taskAmount)}</strong>}
                                   <MobileIcon name="chevron" size={16} />
                                 </button>
-                                {taskOpen && <div className="chat-task-content">{renderActiveTaskBody()}</div>}
                               </section>
                             ) : isDesktop && hasActiveTask && inspectorCollapsed ? (
                               <section className="chat-task-top">
@@ -935,6 +1124,12 @@ function BankingWorkspace({ ctrl }: { ctrl: ReturnType<typeof useChat> }) {
                               </section>
                             ) : undefined
                           }
+                          taskReview={!isDesktop && hasActiveTask && (
+                            <div id="mobile-task-review" ref={mobileTaskReview} className="chat-task-content"
+                              aria-label="交易核对内容" tabIndex={-1} hidden={!taskOpen}>
+                              {taskOpen && renderActiveTaskBody()}
+                            </div>
+                          )}
                           history={
                             quick
                               ? undefined
@@ -962,7 +1157,10 @@ function BankingWorkspace({ ctrl }: { ctrl: ReturnType<typeof useChat> }) {
                                   busy={loading}
                                   onResume={t => dialogue.act(t, 'resume')}
                                   onAuthorize={dialogue.authorize}
-                                  onApplyOperation={dialogue.applyOperation}
+                                  onApplyOperation={applyDialogueOperation}
+                                  cancelLocks={cancelLocks}
+                                  onCheckCancellation={taskId => checkCancellation(taskId, false)}
+                                  checkingCancellation={checkingCancellation}
                                 />
                               </details>
                             )}
@@ -1086,7 +1284,14 @@ function BankingWorkspace({ ctrl }: { ctrl: ReturnType<typeof useChat> }) {
 
                   {(visited.includes('billvision') || tab === 'billvision') && (
                     <div hidden={tab !== 'billvision'} className="retained-page">
-                      <BillVisionPanel
+                      {!capabilitiesChecked || paidStatus?.billvision_available === false ? (
+                        <section className="mobile-page">
+                          <p className="task-notice" role="status">{capabilitiesChecked ? '图片记账暂不可用。' : capabilityPendingCopy}你可以查看账单记录，或在单据核对中补充可编辑字段。</p>
+                          <button className="secondary" onClick={() => go('bills')}>查看账单</button>
+                          <button className="secondary" onClick={() => go('payments')}>前往单据核对</button>
+                        </section>
+                      ) : <BillVisionPanel
+                        recognitionAvailable={paidStatus?.ocr_enabled}
                         key={active.id + ':' + invoiceVersion}
                         initialDocumentId={invoiceDocument || undefined}
                         sid={active.id}
@@ -1095,7 +1300,7 @@ function BankingWorkspace({ ctrl }: { ctrl: ReturnType<typeof useChat> }) {
                           void ctrl.sync()
                         }}
                         onChanged={() => ctrl.invalidateUploaded(active.id)}
-                      />
+                      />}
                     </div>
                   )}
 
@@ -1103,7 +1308,10 @@ function BankingWorkspace({ ctrl }: { ctrl: ReturnType<typeof useChat> }) {
                     <div hidden={tab !== 'payments'} className="retained-page">
                       <PaymentsHub
                         key={active.id}
-                        onInvoice={id => {
+                        recognitionAvailable={recognitionAvailable}
+                        recognitionStatusKnown={capabilitiesChecked}
+                        onManualTransfer={() => goBusiness('transfer')}
+                        onInvoice={!capabilitiesChecked || paidStatus?.billvision_available === false ? undefined : id => {
                           setInvoiceDocument(id)
                           setInvoiceVersion(v => v + 1)
                           go('billvision')
@@ -1135,9 +1343,15 @@ function BankingWorkspace({ ctrl }: { ctrl: ReturnType<typeof useChat> }) {
                         key={active.id}
                         sid={active.id}
                         tasks={ctrl.tasks}
+                        cancelFeedback={currentCancelFeedback}
+                        requestedTaskId={requestedTaskId}
+                        onOpenRequestedTask={() => setRequestedTaskId('')}
+                        cancelLocks={cancelLocks}
+                        onCheckCancellation={taskId => checkCancellation(taskId, true)}
+                        checkingCancellation={checkingCancellation}
                         busy={loading}
                         onAction={async (t, a, v) => {
-                          const out = await ctrl.taskAction(t, a, v)
+                          const out = a === 'cancel' ? await cancelTask(t, true, v, 'tasks') : await ctrl.taskAction(t, a, v)
                           if (out && ['resume', 'return'].includes(a)) {
                             setQuick(true)
                             ctrl.setMode('action')
@@ -1159,14 +1373,29 @@ function BankingWorkspace({ ctrl }: { ctrl: ReturnType<typeof useChat> }) {
                             busy={loading}
                             onResume={t => dialogue.act(t, 'resume')}
                             onAuthorize={dialogue.authorize}
-                            onApplyOperation={dialogue.applyOperation}
+                            onApplyOperation={applyDialogueOperation}
+                            cancelLocks={cancelLocks}
+                            onCheckCancellation={taskId => checkCancellation(taskId, false)}
+                            checkingCancellation={checkingCancellation}
                           />
                         </details>
                       )}
                     </div>
                   )}
 
-                  {tab === 'memory' && <MemoryPanel key={active.id} sid={active.id} />}
+                  {tab === 'memory' && (paidStatus?.memory_configured === false
+                    ? <p className="task-notice" role="status">记忆与偏好暂不可用。你仍可使用历史对话查阅原记录。</p>
+                    : capabilitiesChecked ? <MemoryPanel key={active.id} sid={active.id} /> : <p className="task-notice" role="status">{capabilityPendingCopy}</p>)}
+                  {(visited.includes('kb') || tab === 'kb') && (
+                    <div hidden={tab !== 'kb'} className="retained-page">
+                      {!capabilitiesChecked ? <p className="task-notice" role="status">{capabilityPendingCopy}</p>
+                        : paidStatus?.rag_available === false ? <section className="mobile-page">
+                          <p className="task-notice" role="status">知识库暂不可用。你可以通过银行业务入口办理，或查看原任务及回执。</p>
+                          <button className="secondary" onClick={() => go('payments')}>前往银行业务</button>
+                          <button className="secondary" onClick={() => go('tasks')}>查看任务与回执</button>
+                        </section> : <KnowledgeBasePanel key={active.id} sid={active.id} />}
+                    </div>
+                  )}
                   {tab === 'security' &&
                     (paymentSecurity.enabled ? (
                       <PaymentSecurityCenter
@@ -1191,7 +1420,11 @@ function BankingWorkspace({ ctrl }: { ctrl: ReturnType<typeof useChat> }) {
 
                   {(visited.includes('support') || tab === 'support') && (
                     <div hidden={tab !== 'support'} className="retained-support">
-                      <SupportPage
+                      {!capabilitiesChecked ? <p className="task-notice" role="status">{capabilityPendingCopy}</p>
+                        : paidStatus?.assistance_available === false ? <section className="mobile-page">
+                          <p className="task-notice" role="status">在线人工协助暂不可用。涉及资金操作，请查看原任务与回执，必要时通过银行官方渠道核实。</p>
+                          <button className="secondary" onClick={() => go('tasks')}>查看任务与回执</button>
+                        </section> : <SupportPage
                         key={active.id}
                         active={tab === 'support'}
                         sid={active.id}
@@ -1201,7 +1434,7 @@ function BankingWorkspace({ ctrl }: { ctrl: ReturnType<typeof useChat> }) {
                           setSupport(null)
                           goChat()
                         }}
-                      />
+                      />}
                     </div>
                   )}
                 </div>
@@ -1256,7 +1489,7 @@ function BankingWorkspace({ ctrl }: { ctrl: ReturnType<typeof useChat> }) {
                   ×
                 </button>
               </div>
-              <div className="inspector-body">{renderActiveTaskBody()}</div>
+              <div className="inspector-body" tabIndex={0} aria-label="核对栏内容">{renderActiveTaskBody()}</div>
             </aside>
           )}
         </div>
@@ -1286,7 +1519,7 @@ function BankingWorkspace({ ctrl }: { ctrl: ReturnType<typeof useChat> }) {
                       ['cards', '银行卡管理', '限额与挂失', () => goBusiness('card')],
                       ['receipt', '查账单', '账单与收支', () => go('bills')],
                       ['transfer', '智能转账', '核对收款对象后办理', () => goBusiness('transfer')],
-                      ['camera', '识图办理', '缴费、记账与对账', () => go('payments')],
+                      ['camera', paidStatus?.ocr_enabled === false ? '单据核对' : '识图办理', '缴费、记账与对账', () => go('payments')],
                       ['user', '收款联系人', '管理既有收款档案', openContacts],
                     ],
                   ],
@@ -1304,6 +1537,7 @@ function BankingWorkspace({ ctrl }: { ctrl: ReturnType<typeof useChat> }) {
                     [
                       ['tasks', '我的待办', '任务与核验回执', () => go('tasks')],
                       ['transfer', '组合办理', '保留条件与步骤依赖', () => goBusiness('workflow')],
+                      ['book', '知识库', '查看银行条款和个人资料', () => go('kb')],
                       ['memory', '记忆与偏好', '管理保存与使用范围', () => go('memory')],
                       ['shield', '安全中心', '支付密码与手势设置', () => go('security')],
                       ['headset', '客服与反馈', '查看真实接入状态', () => go('support')],
@@ -1351,7 +1585,7 @@ function BankingWorkspace({ ctrl }: { ctrl: ReturnType<typeof useChat> }) {
               </div>
               <button className="attachment-option" onClick={() => go('payments')}>
                 <MobileIcon name="camera" size={26} />
-                <strong>识别缴费单与凭证</strong>
+                <strong>{paidStatus?.ocr_enabled === false ? '核对缴费单与凭证' : '识别缴费单与凭证'}</strong>
                 <small>核对后准备转账，已付款不重复扣款</small>
               </button>
               <button
@@ -1359,12 +1593,12 @@ function BankingWorkspace({ ctrl }: { ctrl: ReturnType<typeof useChat> }) {
                 onClick={() => {
                   setInvoiceDocument('')
                   setInvoiceVersion(v => v + 1)
-                  go('billvision')
+                  go(paidStatus?.billvision_available === false ? 'bills' : 'billvision')
                 }}
               >
                 <MobileIcon name="receipt" size={26} />
-                <strong>识别消费账单</strong>
-                <small>支持 JPEG / PNG 图片；导入记账不发起付款</small>
+                <strong>{paidStatus?.billvision_available === false || paidStatus?.ocr_enabled === false ? '查看已保存的消费账单' : '识别消费账单'}</strong>
+                <small>{paidStatus?.billvision_available === false || paidStatus?.ocr_enabled === false ? '图片识别暂不可用' : '支持 JPEG / PNG 图片；导入记账不发起付款'}</small>
               </button>
             </section>
           </div>

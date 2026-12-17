@@ -323,10 +323,14 @@ def assemble(
         snapshot,
     )
     paired(exchanges)
+    from .periods import period_instruction
     from .prompt import system_prompt
 
     required = [
-        {"role": "system", "content": system_prompt(memory_context is not None)},
+        {
+            "role": "system",
+            "content": system_prompt(memory_context is not None) + period_instruction(current),
+        },
         state_message,
         *recovery_messages,
         {"role": "user", "content": current},

@@ -88,9 +88,20 @@ DOMAIN_TOOLS = {
         "memory_replace",
         "memory_delete",
         "memory_exclude_turn",
+        "kb_search",
     ),
 }
 TOOL_DOMAIN = {name: domain for domain, names in DOMAIN_TOOLS.items() for name in names}
+
+RECOVER_TRANSFER = r"(?:核实|找回|恢复).{0,14}(?:转账|汇款)|(?:转账|汇款).{0,12}(?:结果不明|结果未知|结果未确认)|recover.{0,18}transfer"
+TASK_NOTE = r"任务.{0,4}备注|task note"
+CARD_LOST = r"挂失|丢卡|lost (?:my |the |a )?card|card.{0,12}(?:is |was )?lost"
+TRANSFER = (
+    r"转账|转(?:一笔)?钱|汇款|给[^，。！？\n]{1,40}转\s*[+\-−－负]?\s*\d|收款人|transfer|recipient"
+)
+CASH_FLOW = r"收支|现金流|结余|存下.{0,8}钱|收入.{0,12}支出|cash.flow"
+SPENDING_CATEGORY = r"分类|消费类别|支出类别|spending categor"
+EXCLUDED_UPLOAD = r"(?:不包含|不包括|不含|不计入|排除|无需查询|不要查)\s*上传.{0,6}账单|exclud(?:e|ing) uploaded bills?"
 
 # Each entry links a more specific request to tools needed together.
 RULES = (
@@ -107,16 +118,16 @@ RULES = (
     ),
     (
         "transfer_payment",
-        r"单据|发票|缴费|付款|payment|invoice|\bpay\b",
-        "payment_document_list payment_document_read payment_resolve_document_payee payment_prepare payment_resolution_read payment_preparation_read",
-    ),
-    (
-        "transfer_payment",
-        r"核实.{0,6}转账|找回.{0,6}转账|recover.{0,10}transfer",
+        RECOVER_TRANSFER,
         "task_recover task_verify draft_read",
     ),
     ("workflow_tasks", r"归还.{0,4}任务|return.{0,10}task", "task_return task_read"),
-    ("workflow_tasks", r"任务备注|task note", "task_note task_read"),
+    ("workflow_tasks", TASK_NOTE, "task_note task_read"),
+    (
+        "transfer_payment",
+        r"单据|发票|缴费|付款|payment|invoice|\bpay\b",
+        "payment_document_list payment_document_read payment_resolve_document_payee payment_prepare payment_resolution_read payment_preparation_read",
+    ),
     ("workflow_tasks", r"关闭.{0,4}草稿|close.{0,10}draft", "draft_close draft_read"),
     (
         "workflow_tasks",
@@ -133,7 +144,7 @@ RULES = (
     ),
     (
         "transfer_payment",
-        r"转账|汇款|收款人|transfer|recipient",
+        TRANSFER,
         "transfer_create transfer_patch task_prepare recipient_candidates cards_balance draft_read draft_validate task_verify",
     ),
     (
@@ -147,7 +158,7 @@ RULES = (
         r"理财|持仓|风险等级|wealth|investment|holdings",
         "get_wealth_products get_wealth_holdings get_risk_profile compare_wealth_products explain_wealth_suitability",
     ),
-    ("wealth_cards_subs", r"挂失|丢卡|lost card", "report_card_lost"),
+    ("wealth_cards_subs", CARD_LOST, "report_card_lost cards_balance"),
     (
         "wealth_cards_subs",
         r"调.{0,4}限额|设.{0,4}限额|set.{0,12}limit",
@@ -176,8 +187,13 @@ RULES = (
     ),
     (
         "bill_analytics",
-        r"收支|现金流|cash.flow",
+        CASH_FLOW,
         "get_monthly_cash_flow_report get_annual_cash_flow_report query_financial_records",
+    ),
+    (
+        "bill_analytics",
+        SPENDING_CATEGORY,
+        "get_category_spending get_monthly_spending",
     ),
     (
         "bill_analytics",
@@ -191,10 +207,20 @@ RULES = (
     ),
     ("core_account", r"余额|银行卡|限额|账户|balance|accounts?|card limit", "cards_balance"),
     ("core_account", r"日期|星期|今天几号|calendar|weekday", "calendar_read"),
+    (
+        "safety_optional",
+        r"规则|条款|说明书|费率|手续费|几天到账|多久到账|锁定期|起购|风险评级|常见问题|知识库|制度|章程|手册|业务指南|防骗指南|反诈手册|I类|II类|III类|一类卡|二类卡|三类卡|一类户|二类户|三类户|招钱宝|余额宝|招银理财|招睿|滚动持有|持有期|固收|跨行|跨境|预授权|锁卡|业务边界|合同|保单|房贷|车贷|违约金|存单|私有文档|我的文档|忘.{0,4}(?:赎回|转)|到期.{0,6}(?:怎样|怎么|自动|处理)|超过多少.{0,8}(?:验证码|强认证|确认)|多少.{0,6}(?:需要|要).{0,6}(?:验证码|强认证)|\bfaq\b|policy|manual|redemption|terms",
+        "kb_search",
+    ),
 )
 FOLLOW_UP = re.compile(
     r"^(?:那|也|还有|继续|刚才|[上下这本]个?月呢|上次|改[成为]|用\s*\d+号卡|同样|第.{1,3}个|what about|and\b|same\b|continue\b|instead\b)",
     re.I,
+)
+KB_QUERY = re.compile(next(pattern for _, pattern, names in RULES if names == "kb_search"), re.I)
+KB_FOLLOW_UP = re.compile(
+    r"^(?:那(?:么)?[，,\s]*|它|这款|这个|该产品)?"
+    r"(?:赎回|申购|风险等级|起购|到账|限额|费率|手续费|多久|几天).{0,12}呢[？?]?$"
 )
 SCHEMA_LIMIT = 6000
 TELEMETRY_DEFAULTS = dict(
@@ -233,6 +259,10 @@ def skill_packs(catalog):
 
 
 def _matches(text):
+    # Note bodies and excluded sources are data, not independent tool goals.
+    if re.search(TASK_NOTE, text, re.I):
+        text = re.split(r"[:：]", text, maxsplit=1)[0]
+    text = re.sub(EXCLUDED_UPLOAD, "", text, flags=re.I)
     return [
         (domain, names.split())
         for domain, pattern, names in RULES
@@ -253,6 +283,17 @@ def _prioritize(matches, packs):
     return names, domains
 
 
+def kb_follow_up(text, prior_users):
+    if not KB_FOLLOW_UP.fullmatch(text.strip()):
+        return False
+    for prior in prior_users:
+        if KB_QUERY.search(prior):
+            return True
+        if not KB_FOLLOW_UP.fullmatch(prior.strip()):
+            break
+    return False
+
+
 def route(text, catalog, *, history=(), previous_names=()):
     packs = skill_packs(catalog)
     available = {name: tool for pack in packs.values() for name, tool in pack.items()}
@@ -262,6 +303,11 @@ def route(text, catalog, *, history=(), previous_names=()):
             if turn.get("status") == "completed" and (prior := _matches(turn["user_text"])):
                 matches.extend(prior)
                 break
+    if not any("kb_search" in names for _, names in matches) and kb_follow_up(
+        text,
+        (turn["user_text"] for turn in reversed(history) if turn.get("status") == "completed"),
+    ):
+        matches.insert(0, ("safety_optional", ["kb_search"]))
     names, domains = _prioritize(matches, packs)
     if previous_names:
         names = [*previous_names, *names]

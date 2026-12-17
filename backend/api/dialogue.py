@@ -299,7 +299,7 @@ def apply_operation(
 
     with session_lock(session_id):
         apply(p, session_id, cid, tid, call_id)
-    return view(p, session_id, cid)
+    return view_with_turn(p, session_id, cid, tid)
 
 
 def message_refusal(p, cid, body, exc):

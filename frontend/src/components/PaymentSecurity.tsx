@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import { request, ApiError } from '../api/client'
 import { GesturePad } from './GesturePad'
 import { MobileIcon } from './MobileIcon'
-import { PreviewIdentity } from './PreviewIdentity'
+import { PreviewIdentity, type RecipientSummary } from './PreviewIdentity'
 import { bindingOf } from '../integrationTypes'
 import type { Binding, UiState, TaskView } from '../integrationTypes'
 
@@ -209,22 +209,28 @@ export function PaymentActionCard({
   busy,
   onConfirm,
   onCancel,
+  onRecipient,
   onResume,
   onSecurity,
   onRefresh,
   onSupport,
   onModify,
+  assistanceAvailable,
+  capabilitiesChecked = true,
 }: {
   sid: string
   state: UiState
   busy: boolean
   onConfirm: (b: Binding, text: string) => Promise<unknown>
+  onRecipient?: (value: RecipientSummary) => void
   onCancel: (t: TaskView) => Promise<unknown>
   onResume: (t: TaskView) => Promise<unknown>
   onSecurity: () => void
   onRefresh: () => Promise<unknown>
   onSupport?: () => void
   onModify?: () => void
+  assistanceAvailable?: boolean
+  capabilitiesChecked?: boolean
 }) {
   const [stage, setStage] = useState<Stage | null>(null),
     [value, setValue] = useState(''),
@@ -324,7 +330,7 @@ export function PaymentActionCard({
         <span className="security-level">{isRed ? '加强安全验证' : '标准支付验证'}</span>
       </div>
 
-      <PreviewIdentity sid={sid} taskId={binding.taskId} preview={preview} />
+      <PreviewIdentity onRecipient={onRecipient} sid={sid} taskId={binding.taskId} preview={preview} />
 
       <dl className="payment-amount">
         <dt>{preview.requested_arguments.daily_limit ? '调整后单日限额' : '操作金额'}</dt>
@@ -334,8 +340,11 @@ export function PaymentActionCard({
         <p className="muted-copy">附言：{String(preview.requested_arguments.remark)}</p>
       )}
 
-      {preview.action === 'transfer_money' && (
-        <RiskReview sid={sid} taskId={binding.taskId} revision={binding.revision} onSupport={onSupport} onModify={onModify} />
+      {preview.action === 'transfer_money' && (!capabilitiesChecked || assistanceAvailable === false
+        ? <p className="risk-status" role="status">
+            {capabilitiesChecked ? '辅助提醒暂不可用。' : '辅助提醒服务状态待核实。'}请自行核实收款信息，再按原流程完成支付验证。
+          </p>
+        : <RiskReview sid={sid} taskId={binding.taskId} revision={binding.revision} onSupport={onSupport} onModify={onModify} />
       )}
 
       {error && (
@@ -472,7 +481,7 @@ export function PaymentActionCard({
         </div>
       )}
 
-      <div className="flex gap-2 pt-1">
+      <div className="secure-confirm-actions pt-1">
         <button className="secondary flex-1" disabled={busy || working} onClick={() => void onResume(task.task)}>
           核实 / 恢复任务
         </button>

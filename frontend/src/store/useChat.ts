@@ -5,12 +5,42 @@ import type {DialogueGrounding, DialogueToolStatus} from '../api/client'
 import type { Binding, DisplayResult, Json, Login, Plan, TaskAction, TaskView, UiState } from '../integrationTypes'
 import { bindingOf, sameBinding, timeline } from '../integrationTypes'
 import type { ActionError } from '../components/secureErrors'
+import { cancellationMessage, clearCancelledPreview, isAuthoritativeCancellation, preserveCancelledPreview } from '../components/taskCancellation'
 import type { UiTask } from '../types'
 
 export interface SubscriptionQuery {call_id:string;scope_id:string;label:string;scope:string;state:'pending'|'authorized'|'failed'|'expired'|'revoked';result:import('../types').UiResult|null;next_step:string}
+export interface KBCitationHit {
+  doc_id: string
+  chunk_id: string
+  parent_id?: string | null
+  scope: 'public' | 'private'
+  title: string
+  category: string
+  version: string
+  effective_date?: string
+  section_title: string
+  snippet: string
+  parent_snippet?: string | null
+  score: number
+  lex_score?: number
+  vec_score?: number
+  rrf_score?: number
+  rerank_score?: number
+}
+export interface KBCitationGroup {
+  query: string
+  rewritten_query?: string
+  rewritten_terms?: string[]
+  retrieval_mode?: string
+  reranker?: string
+  tier_scope?: string
+  disclaimer?: string
+  hits: KBCitationHit[]
+}
 export interface ChatMessage {
   id: string; role: 'user' | 'agent'; text: string
   results?: DisplayResult[]; task?: UiTask; error?: boolean
+  kbCitations?: KBCitationGroup[]
   source?: 'uploaded' | 'bank' | null
   historical?: boolean
   pending?: boolean; streaming?: boolean; interrupted?:boolean; animate?: boolean
@@ -21,6 +51,7 @@ export interface ChatMessage {
   onResume?: () => void; onRephrase?:()=>void; answerNotice?:string; canInspect?:boolean
   queryAuthorization?:{queries:SubscriptionQuery[];busy:boolean;collapsed:boolean;answerPending:boolean;answerNotice?:string;onAuthorize:(queries:SubscriptionQuery[])=>unknown}
   queryStatus?:string
+  taskNotice?: string
 }
 export interface Session {
   id: string; title: string; principal: Login['principal']; expiresAt: string
@@ -98,10 +129,16 @@ export function useChat() {
     // TaskStore owns current task state, including changes made in the panel.
     // Keep historical result cards, but refresh every timeline for the same ID.
     const currentTasks = new Map(list.tasks.map(t => [t.task.task_id, timeline(t)]))
-    setSessions(prev => prev.map(s => s.id === sid ? { ...s, state, selectedTaskId: state.task?.task.task.task_id,
+    setSessions(prev => prev.map(s => s.id === sid ? { ...s, state: preserveCancelledPreview(s.state, state), selectedTaskId: state.task?.task.task.task_id,
       messages: s.messages.map(m => m.task && currentTasks.has(m.task.task_id)
         ? { ...m, task: currentTasks.get(m.task.task_id) } : m) } : s))
-    if (activeRef.current === sid) setTasks(list.tasks)
+    if (activeRef.current === sid) setTasks(previous => {
+      const cancelled = new Map(previous.filter(task => task.status === 'cancelled').map(task => [task.task.task_id, task]))
+      return list.tasks.map(task => {
+        const known = cancelled.get(task.task.task_id)
+        return known && task.revision < known.revision ? known : task
+      })
+    })
     return state
   }, [])
   const invalidateSession = useCallback((sid: string) => {
@@ -258,15 +295,30 @@ export function useChat() {
       return true
     })
   }, [run, checkBinding])
+  const recordCancellation = useCallback((sid: string, taskId: string, task?: TaskView | null) => {
+    if (!isAuthoritativeCancellation(taskId, task)) return
+    refreshVersions.current[sid] = (refreshVersions.current[sid] || 0) + 1
+    setSessions(previous => previous.map(session => session.id === sid ? {
+      ...session, state: clearCancelledPreview(session.state, task),
+      messages: session.messages.map(message => message.task?.task_id === taskId
+        ? { ...message, task: timeline(task) } : message),
+    } : session))
+    if (activeRef.current === sid) {
+      setTasks(previous => previous.some(item => item.task.task_id === taskId)
+        ? previous.map(item => item.task.task_id === taskId && item.revision <= task.revision ? task : item)
+        : [task, ...previous])
+    }
+  }, [])
   const taskAction = useCallback(async (task: TaskView, action: TaskAction, values: Record<string, unknown> = {}) => {
     const sid = activeRef.current
     if (!sid) return
     return run(sid, async () => {
       const out = await api.act(sid, task, action, values)
-      append(sid, { role: 'agent', text: '任务状态已更新。', task: timeline(out.task) })
+      if (action === 'cancel') recordCancellation(sid, task.task.task_id, out.task)
+      append(sid, { role: 'agent', text: action === 'cancel' ? cancellationMessage(task.task.task_id, out.task, task) : '任务状态已更新。', task: timeline(out.task) })
       return out
     })
-  }, [run, append])
+  }, [run, append, recordCancellation])
   const selectSession = useCallback(async (sid: string) => {
     if (lock.current || !sessionsRef.current.some(s => s.id === sid && s.valid)) return null
     if (!hasSessionCredential(sid)) { invalidateSession(sid); return null }
@@ -317,7 +369,7 @@ export function useChat() {
   const setDraft = (draft: string) => setSessions(prev=>prev.map(s=>s.id===activeRef.current?{...s,draft}:s))
   const clearReadError=()=>{if(errorSource.current==='read'&&!uncertainErrors.current.has(activeRef.current||'')){setError('');setActionError(null)}}
   return { isBusy: () => lock.current, setDraft, sessions, activeId, active, loading, error, setError, clearReadError, actionError, setActionError, tasks, mode, setMode,
-    login, logout, send, read, analysis, createTask, confirm, verify, taskAction, selectSession, sync, run, clearMessages, invalidateUploaded, invalidateSession }
+    login, logout, send, read, analysis, createTask, confirm, verify, taskAction, recordCancellation, selectSession, sync, run, clearMessages, invalidateUploaded, invalidateSession }
 }
 
 export function invalidateUploadedOwner(sessions: Session[], owner: number): Session[] {

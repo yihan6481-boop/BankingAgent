@@ -787,7 +787,7 @@ class _DialogueTurn:
             and all(is_read_tool(c["name"]) for c in saved)
             and all(
                 not c["name"].startswith("memory_")
-                and c["name"] not in {"call_result_read", "dialogue_source_read"}
+                and c["name"] not in {"call_result_read", "dialogue_source_read", "kb_search"}
                 for c in saved
             )
         )
@@ -1238,6 +1238,68 @@ class _DialogueTurn:
         self._emit("grounding", **self.usage["grounding"])
         return True
 
+    def _finish_covered_turn(self):
+        if (
+            not self.calls
+            or self.answer_only
+            or self.answer_correction
+            or self.stop_reason
+            or self.memory_phase_reset
+            or self.usage.get("r4_observed")
+            or self.usage.get("r4_hold_automatic")
+            or self.usage.get("termination_reason")
+        ):
+            return False
+
+        from .read_grounding import covered_read
+        from .transfer_grounding import prepared_call, verified_preview_answer
+
+        calls = self.loop.store.calls(self.tid)
+        # Avoid finishing a batch with a call that never reached durable storage.
+        paired = {
+            message["tool_call_id"] for message in self.exchanges if message["role"] == "tool"
+        }
+        if paired != {call["call_id"] for call in calls}:
+            return False
+        previous = [old for old in self.history if old["id"] != self.tid]
+        answer = covered_read(self.text, previous, calls)
+        if answer:
+            self.lightweight_read = True
+        else:
+            prepare = prepared_call(self.text, calls)
+            if prepare is None:
+                return False
+            context = self._check()
+            with principal_scope(context):
+                answer = verified_preview_answer(
+                    self.loop.store,
+                    self.p,
+                    self.sid,
+                    self.cid,
+                    prepare,
+                    get_security_services().now_provider(),
+                    supporting_calls=calls[:-1],
+                )
+            if not answer:
+                return False
+            calls = [prepare]
+
+        self._check()
+        self.facts = answers.build(self.p, self.cid, self.tid, calls)
+        self.usage["grounding"] = dict(checked=True, matched=True, server_generated=True)
+        self._finish_answer(
+            answer, parts=[dict(text=answer, sources={}, profile=False, provenance_checked=True)]
+        )
+        if self.after_turn is None:
+            from recall_bridge.dialogue import after_turn
+
+            self.after_turn = after_turn
+        if not self.published_text or answer.startswith(self.published_text):
+            for segment in answer[len(self.published_text) :].splitlines(keepends=True):
+                self._emit("delta", text=segment)
+        self._emit("grounding", **self.usage["grounding"])
+        return True
+
     def _stage_tool_calls(self, message, functions):
         if self.calls + len(functions) > self.loop.limits.tools:
             raise TaskError("loop_budget_exhausted")
@@ -1255,8 +1317,12 @@ class _DialogueTurn:
                     raise ValueError()
                 from .projection import model_arguments
 
-                if model_arguments(f["name"], args) != args:
-                    raise ValueError()
+                cleaned = model_arguments(f["name"], args)
+                if cleaned != args:
+                    if f["name"] == "kb_search":
+                        args = cleaned
+                    else:
+                        raise ValueError()
                 safe_args = json.dumps(args, ensure_ascii=False)
             except (ValueError, TypeError):
                 safe_args = "{}"
@@ -1427,11 +1493,12 @@ class _DialogueTurn:
             self._load_history()
             self._route_tools()
             self._restore_pending_exchange()
-            for _ in range(max(0, self.loop.limits.requests - self.usage["requests"])):
-                if self._run_generation():
-                    break
-            else:
-                raise TaskError("loop_budget_exhausted")
+            if not self._finish_covered_turn():
+                for _ in range(max(0, self.loop.limits.requests - self.usage["requests"])):
+                    if self._run_generation() or self._finish_covered_turn():
+                        break
+                else:
+                    raise TaskError("loop_budget_exhausted")
         except (TaskError, ModelError, BudgetError, ContextError) as exc:
             self._finish_classified_failure(exc)
         except Exception as exc:

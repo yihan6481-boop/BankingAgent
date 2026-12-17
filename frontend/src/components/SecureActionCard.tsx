@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { Binding, SecureTask, TaskView, UiState } from '../integrationTypes'
 import { bindingOf } from '../integrationTypes'
-import { PreviewIdentity } from './PreviewIdentity'
+import { PreviewIdentity, type RecipientSummary } from './PreviewIdentity'
 import { MobileIcon } from './MobileIcon'
 import type { ActionError } from './secureErrors'
 import { RE_READ_ERRORS, FACTOR_ERRORS, challengeView, formatSeconds, secureErrorHint } from './secureErrors'
@@ -28,6 +28,7 @@ export function SecureActionCard({
   onConfirm,
   onVerify,
   onCancel,
+  onRecipient,
   onResume,
   onSecurity,
 }: {
@@ -37,6 +38,7 @@ export function SecureActionCard({
   actionError?: ActionError | null
   onConfirm: (b: Binding, text: string) => Promise<unknown>
   onVerify: (b: Binding, code: string, method: 'totp' | 'mock_otp') => Promise<unknown>
+  onRecipient?: (value: RecipientSummary) => void
   onCancel: (task: TaskView) => Promise<unknown>
   onResume: (task: TaskView) => Promise<unknown>
   onSecurity: () => void
@@ -84,8 +86,8 @@ export function SecureActionCard({
         <span className="security-level">{isRed ? '需要强验证' : '需要明确确认'}</span>
       </div>
 
-      <p className="text-slate-600 whitespace-pre-wrap">{preview.confirmation_message}</p>
-      <PreviewIdentity sid={sid} taskId={secure.task.task.task_id} preview={preview} />
+      <p className="secure-preview-copy">{preview.confirmation_message}</p>
+      <PreviewIdentity onRecipient={onRecipient} sid={sid} taskId={secure.task.task.task_id} preview={preview} />
 
       <dl className="secure-parameters">
         {['amount', 'daily_limit', 'remark']
@@ -99,10 +101,10 @@ export function SecureActionCard({
       </dl>
 
       <details>
-        <summary className="text-xs font-semibold text-slate-600">参数与内部编号详情</summary>
+        <summary className="text-xs font-semibold text-slate-600">查看操作参数</summary>
         <dl className="secure-parameters text-xs space-y-1 mt-2">
           {Object.entries(preview.requested_arguments)
-            .filter(([k, v]) => !['confirmed', 'idempotency_key', 'user_id'].includes(k) && v !== null && typeof v !== 'object')
+            .filter(([k, v]) => k in LABEL && v !== null && typeof v !== 'object')
             .map(([k, v]) => (
               <div key={k} className="flex justify-between gap-3">
                 <dt className="text-slate-500">{LABEL[k] ?? k}</dt>
@@ -113,7 +115,7 @@ export function SecureActionCard({
       </details>
 
       <p className="muted-copy">
-        映射不可用时请按编号核对目标。修改参数请进入任务详情，旧授权将失效。
+        修改操作参数请前往任务详情，修改后需要重新核对。
         <br />
         {previewExpired ? '预览已过期，请重新预览。' : `预览有效期剩余 ${formatSeconds(previewSeconds)}`}
       </p>
@@ -121,7 +123,7 @@ export function SecureActionCard({
       {challenge && view.state !== 'none' && (
         <p className="muted-copy" data-challenge-state={view.state}>
           {view.state === 'pending' && view.secondsLeft != null
-            ? `验证挑战剩余 ${formatSeconds(view.secondsLeft)}，最多还可尝试 ${challenge.attempts_remaining} 次。`
+            ? `验证时间剩余 ${formatSeconds(view.secondsLeft)}，最多还可尝试 ${challenge.attempts_remaining} 次。`
             : view.hint}
         </p>
       )}
@@ -183,12 +185,12 @@ export function SecureActionCard({
 
       {(view.state === 'expired' || view.state === 'ended' || unsupported) && !previewExpired && (
         <div className="secure-error" role="status">
-          <strong>当前验证挑战不能继续</strong>
+          <strong>请重新获取验证</strong>
           <p>
             {unsupported
               ? view.hint
               : view.state === 'expired'
-                ? '验证挑战已过期，旧验证码和旧授权失效。请重新读取任务并取得新预览。'
+                ? '本次验证已过期，旧验证码和旧授权失效。请重新读取任务并取得新预览。'
                 : view.hint}
           </p>
           <button className="secondary" disabled={busy} onClick={() => void onResume(secure.task)}>
@@ -223,7 +225,7 @@ export function SecureActionCard({
           ) : (
             <p className="text-xs text-slate-600">点击下方按钮即明确授权执行上方这一次操作。</p>
           )}
-          <div className="flex gap-2">
+          <div className="secure-confirm-actions">
             <button
               className="primary flex-1"
               disabled={busy || previewExpired || (!!preview.confirmation_phrase && phrase.trim() !== preview.confirmation_phrase)}
@@ -242,7 +244,7 @@ export function SecureActionCard({
         </div>
       )}
 
-      {!canConfirm && !previewExpired && needsCode && (
+      {!canConfirm && (
         <button className="danger-btn w-full" disabled={busy} onClick={() => void onCancel(secure.task)}>
           取消任务
         </button>

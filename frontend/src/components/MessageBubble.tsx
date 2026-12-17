@@ -6,6 +6,7 @@ import { readableReply } from './replyPresentation'
 import { SafeMarkdown } from './SafeMarkdown'
 import { SubscriptionAuthorization } from './SubscriptionAuthorization'
 import { MobileIcon } from './MobileIcon'
+import { KBCitations } from './KBCitations'
 
 const toolLabels: Record<string, string> = {
   cards_balance: '银行卡余额',
@@ -25,6 +26,9 @@ const toolLabels: Record<string, string> = {
   query_execute: '账单查询',
   query_data: '账单查询',
   query_uploaded_bills: '已确认上传账单',
+  kb_search: '银行知识库',
+  task_prepare: '交易准备',
+  task_cancel: '取消任务',
 }
 
 export function MessageBubble({ message, onNext }: { message: ChatMessage; onNext?: () => void }) {
@@ -137,6 +141,7 @@ export function MessageBubble({ message, onNext }: { message: ChatMessage; onNex
           <SafeMarkdown text={text} />
         </div>
       )}
+      {!!message.kbCitations?.length && <KBCitations citations={message.kbCitations} />}
       {message.grounding?.checked && (
         <p className="stream-pill" data-tone={message.grounding.matched ? 'success' : 'info'} role="status">
           <MobileIcon name="check-circle" size={14} weight="fill" />
@@ -148,6 +153,7 @@ export function MessageBubble({ message, onNext }: { message: ChatMessage; onNex
           {message.answerNotice}
         </p>
       )}
+      {message.taskNotice && <p className="task-notice" role="status">{message.taskNotice}</p>}
       {message.error && ['available', 'partial'].includes(message.queryStatus || '') && (
         <p className="chat-publication-note" role="status">
           {message.queryStatus === 'partial' ? '部分业务结果已取得' : '业务结果已取得'}；自然语言答复尚未完成，数据仍保留。

@@ -54,7 +54,7 @@ obligation obligation_id item_ids task_revision draft_reference draft_revision c
 selector_kind selected_candidate_id matches compared unknown_fields reconciliation_id
 recovery historical_evidence stale_evidence_ignored task_status released required
 resolution selector limitations preview preview_id permission_level required_authentication
-payment_target
+payment_target retrieval_mode hit_count hits doc_id chunk_id parent_id section_title snippet parent_snippet score lex_score vec_score rrf_score rerank_score disclaimer effective_date rewritten_query rewritten_terms reranker tier_scope
 """.split()
 )
 
@@ -229,6 +229,21 @@ def bounded_result(value, max_bytes=18000):
         )
         if len(json.dumps(result, ensure_ascii=False).encode()) <= max_bytes:
             return result
+    if isinstance(value.get("data"), dict) and value["data"].get("kind") == "kb_search":
+        hits = result.get("data", {}).get("hits")
+        if isinstance(hits, list):
+            for hit in hits:
+                if isinstance(hit, dict) and isinstance(hit.get("parent_snippet"), str):
+                    hit["parent_snippet"] = hit["parent_snippet"][:180]
+            if len(json.dumps(result, ensure_ascii=False).encode()) <= max_bytes:
+                return result
+            for hit in hits:
+                if isinstance(hit, dict):
+                    hit["parent_snippet"] = ""
+                    if isinstance(hit.get("snippet"), str):
+                        hit["snippet"] = hit["snippet"][:260]
+            if len(json.dumps(result, ensure_ascii=False).encode()) <= max_bytes:
+                return result
     return dict(
         status="business_condition",
         code="result_exceeds_context",

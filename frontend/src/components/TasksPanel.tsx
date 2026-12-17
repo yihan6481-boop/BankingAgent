@@ -1,16 +1,23 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { api } from '../api'
 import type { Json, TaskAction, TaskView } from '../integrationTypes'
 import { timeline } from '../integrationTypes'
 import { TaskTimeline } from './cards/InteractionCards'
+import { CANCEL_UNCONFIRMED } from './taskCancellation'
 import { StructuredData } from './StructuredData'
 const STATUS: Record<string, string> = { active: '执行中', waiting: '待确认 / 验证', paused: '已暂停', scheduled: '已预约', manual: '已接管', completed: '已完成', cancelled: '已取消', failed: '失败' }
 const PRIORITY:Record<string,number>={waiting:0,active:1,paused:2,manual:3,scheduled:4,failed:5,completed:6,cancelled:7}
 const FIELDS: Record<string, string> = { amount: '金额（元）', daily_limit: '每日限额（元）', recipient_name: '收款人姓名',
   recipient_id: '收款人编号', from_card_id: '付款卡编号', card_id: '银行卡编号', product_id: '理财产品编号', holding_id: '持仓编号',
   subscription: '订阅名称', subscription_id: '订阅编号', month: '月份', remark: '备注' }
-export function TasksPanel({ sid, tasks, busy, onAction, run, onSync }: {
+export function TasksPanel({ sid, tasks, busy, cancelFeedback, requestedTaskId, onOpenRequestedTask, cancelLocks, onCheckCancellation, checkingCancellation, onAction, run, onSync }: {
   sid: string; tasks: TaskView[]; busy: boolean
+  cancelLocks?: Record<string, number>
+  onCheckCancellation?: (taskId: string) => Promise<unknown>
+  checkingCancellation?: boolean
+  requestedTaskId?: string
+  onOpenRequestedTask?: () => void
+  cancelFeedback?: { taskId: string; message: string } | null
   onAction: (task: TaskView, action: TaskAction, values?: Record<string, unknown>) => Promise<unknown>
   run: <T,>(sid: string | null, fn: () => Promise<T>, sync?: boolean) => Promise<T | null>; onSync: () => Promise<unknown>
 }) {
@@ -26,8 +33,15 @@ export function TasksPanel({ sid, tasks, busy, onAction, run, onSync }: {
   const [audit, setAudit] = useState<Json | null>(null)
   const [modifyOpen, setModifyOpen] = useState(false)
   const [cancelCheck, setCancelCheck] = useState(false)
+  useEffect(() => {
+    if (!requestedTaskId || !tasks.some(item => item.task.task_id === requestedTaskId)) return
+    setSelected(requestedTaskId); setFilter('all'); setStepId(''); setField(''); setValue('')
+    setAudit(null); setModifyOpen(false); setCancelCheck(false)
+    onOpenRequestedTask?.()
+  }, [requestedTaskId, tasks, onOpenRequestedTask])
   const step = task?.task.steps.find(s => s.step_id === stepId)
   const available = Object.keys(step?.arguments ?? {}).filter(k => k in FIELDS)
+  const cancelUncertain = task && cancelLocks?.[task.task.task_id] !== undefined
   const terminal = task && ['completed', 'cancelled'].includes(task.status)
   const act = async (action: TaskAction, values: Record<string, unknown> = {}) => {
     if (!task) return
@@ -51,10 +65,15 @@ export function TasksPanel({ sid, tasks, busy, onAction, run, onSync }: {
     </button>)}
     {task && <section className="space-y-3 border-t pt-3">
       <TaskTimeline task={timeline(task)} />
+      {cancelFeedback?.taskId === task.task.task_id && <p className="task-notice" role="status">{cancelFeedback.message}</p>}
       <p role="status" className="text-xs text-slate-600">{STATUS[task.status]}。已完成业务保留；预览只表示待办理，资金成功以核验回执为准。</p>
       {task.reason && <p className="text-xs text-slate-500">原因：{task.reason}</p>}
       {task.notes.map((n, i) => <p key={i} className="text-xs text-slate-500">接管备注：{n}</p>)}
-      {!terminal && <div className="space-y-3">
+      {cancelUncertain && <div className="task-notice">
+        {cancelFeedback?.taskId !== task.task.task_id && <p role="status">{CANCEL_UNCONFIRMED}</p>}
+        <button className="secondary" disabled={busy || checkingCancellation} onClick={() => void onCheckCancellation?.(task.task.task_id)}>读取原任务状态</button>
+      </div>}
+      {!terminal && !cancelUncertain && <div className="space-y-3">
         <div className="flex flex-wrap gap-2">
           {task.status !== 'manual' && task.status !== 'scheduled' && <button className="primary" disabled={busy} onClick={() => void act('resume')}>恢复并重新预览</button>}
           </div><details className="task-advanced"><summary>更多操作：暂停、接管与参数修改</summary><div className="flex flex-wrap gap-2 mt-3">

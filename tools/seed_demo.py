@@ -18,6 +18,7 @@ from psycopg.types.json import Jsonb
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
+from rag.service import sync_to_postgres
 from security.identity import hash_password
 from security.payment_auth import verifier
 from storage.config import PostgresConfig
@@ -299,6 +300,7 @@ def seed_demo(migration, runtime):
                 for tenant in TENANTS:
                     _seed_tenant(db, tenant, stamp, cipher)
                     _seed_history(db, tenant, stamp)
+            sync_to_postgres(db)
         # These tables FORCE RLS even for their owner. Use the actual scoped role.
         with connect(runtime) as mobile, mobile.transaction():
             assert_runtime_role(mobile)

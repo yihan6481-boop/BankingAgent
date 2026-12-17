@@ -1226,11 +1226,24 @@ def transition(session, task_id, body, action, *, clock=None, due=False):
                 raise TaskError("invalid_transition")
             run_remaining(scope)
         else:
-            reconcile(record)
+            reconciled = reconcile(record)
             revoke_previews(record)
             invalidate_task(task_id)
             invalidate(session)
-            if action == "modify":
+            if action == "cancel" and not reconciled:
+                # Keep the unresolved operation and manual review set by reconcile.
+                # Cancelling a pending step cannot establish a debit outcome.
+                record.status = "manual"
+            elif (
+                action == "cancel"
+                and record.task.steps
+                and all(step.status == "completed" for step in record.task.steps)
+            ):
+                # A just-recovered receipt takes precedence over a late cancellation.
+                record.status = record.task.status = "completed"
+                record.task.current_step_id = None
+                record.task.completed_at = record.task.completed_at or clock()
+            elif action == "modify":
                 record = _modify_transition(session, record, body, scope)
             elif action == "schedule":
                 try:

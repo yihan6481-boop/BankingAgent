@@ -75,9 +75,9 @@ export function turnLayer(turn: TurnFacts | null | undefined): StatusLayer {
   const base = { id: 'turn' as const, label: '对话请求' }
   if (!turn) return { ...base, state: '无活动轮次', detail: '查询与办理共用对话入口；本轮没有可读取的对话轮次。', tone: TONES.idle }
   const status = String(turn.status || 'unknown')
-  const state = TURN_LABEL[status] || `对话请求状态：${status}`
-  if (turn.error_code) return { ...base, state, detail: `本轮返回错误码 ${turn.error_code}。这不代表资金已执行或失败；业务结果以任务/回执为准。`, tone: TONES.bad }
-  if (status === 'running') return { ...base, state, detail: `服务端进度：${turn.progress || '等待服务端返回'}。等待期间不要重复提交。`, tone: TONES.info }
+  const state = TURN_LABEL[status] || TURN_LABEL.unknown
+  if (turn.error_code) return { ...base, state, detail: '本轮回复未完成。请查看原消息的错误提示，并按任务与回执核实办理状态。', tone: TONES.bad }
+  if (status === 'running') return { ...base, state, detail: '正在等待服务返回，请勿重复提交。', tone: TONES.info }
   if (['interrupted', 'failed', 'unknown'].includes(status)) return { ...base, state, detail: '本轮未完整结束。请先核实/恢复原轮次，不要换请求重提资金操作。', tone: TONES.warn }
   return { ...base, state, detail: '仅表示本轮对话处理结束，不代表任何资金操作完成。', tone: TONES.ok }
 }
@@ -117,8 +117,14 @@ export function taskLayer(task: SecureTask | null | undefined): StatusLayer {
       : status === 'waiting'
         ? '任务等待当前授权。旧预览、旧验证码不能复用。'
         : '任务状态来自服务端任务视图，不与对话轮次混用。'
-  return { ...base, state: `${labels[status] || status}（rev ${value.revision}）`, detail, tone: status === 'completed' ? TONES.ok : status === 'failed' ? TONES.bad : TONES.warn }
+  return { ...base, state: `${labels[status] || '任务状态待核实'}（第 ${value.revision} 版）`, detail, tone: status === 'completed' ? TONES.ok : status === 'failed' ? TONES.bad : TONES.warn }
 }
+
+const STEP_STATUS: Record<string, string> = {
+    pending: '待执行', running: '执行中', waiting_verification: '等待强验证', waiting_confirmation: '等待确认',
+    waiting_clarification: '等待补充信息', completed: '已完成', failed: '失败', skipped: '已跳过', cancelled: '已取消',
+  }
+export const stepStatusLabel = (status: string) => STEP_STATUS[status] || '状态待核实'
 
 export function stepLayer(task: TaskView | null | undefined): StatusLayer {
   const base = { id: 'step' as const, label: '当前步骤' }
@@ -127,16 +133,12 @@ export function stepLayer(task: TaskView | null | undefined): StatusLayer {
   const currentId = task.task.current_step_id
   const current = steps.find(s => s.step_id === currentId) || steps.find(s => !['completed', 'skipped', 'cancelled'].includes(s.status))
   if (!current) return { ...base, state: '无待执行步骤', detail: '所有步骤均已结束，回执以下方为准。', tone: TONES.idle }
-  const labels: Record<string, string> = {
-    pending: '待执行', running: '执行中', waiting_verification: '等待强验证', waiting_confirmation: '等待确认',
-    waiting_clarification: '等待补充信息', completed: '已完成', failed: '失败', skipped: '已跳过', cancelled: '已取消',
-  }
   const detail = current.error_code
-    ? `步骤返回错误码 ${current.error_code}；任务整体状态见上，回执不因步骤失败而生成。`
+    ? '步骤需要核实，请查看原任务与已有回执。'
     : current.status === 'waiting_verification'
       ? '正在等待本笔强验证；验证通过后仍需单独确认。'
       : '步骤状态来自任务视图，不根据对话回复推断。'
-  return { ...base, state: `${current.purpose} · ${labels[current.status] || current.status}`, detail, tone: current.status === 'failed' ? TONES.bad : current.status === 'completed' ? TONES.ok : TONES.warn }
+  return { ...base, state: `${current.purpose} · ${stepStatusLabel(current.status)}`, detail, tone: current.status === 'failed' ? TONES.bad : current.status === 'completed' ? TONES.ok : TONES.warn }
 }
 
 export function authorizationLayer(task: SecureTask | null | undefined, factor: { confirmed?: boolean; mode?: string; bound?: boolean; enrollment_expired?: boolean } | null | undefined, now = Date.now()): StatusLayer {

@@ -34,7 +34,9 @@ def service():
 
 
 @router.get("/mobile/capabilities")
-def capabilities(session_id: SessionID, principal: Principal = Depends(require_principal)):
+def capabilities(
+    request: Request, session_id: SessionID, principal: Principal = Depends(require_principal)
+):
     import os, json
     from features import enabled as feature_enabled
     from dialogue.budget import Budget, BudgetError
@@ -87,8 +89,13 @@ def capabilities(session_id: SessionID, principal: Principal = Depends(require_p
                 }.get(last.get("error"), "")
         except (OSError, ValueError, KeyError):
             pass
+    plugins = getattr(request.app.state, "registered_plugins", ())
     return dict(
         manual_available=True,
+        voice_available="voice" in plugins,
+        assistance_available="assistance" in plugins,
+        billvision_available="billvision" in plugins,
+        rag_available="rag" in plugins,
         paid_model_enabled=not model_reason,
         reason=model_reason or provider_reason,
         ocr_enabled=not vision_reason,

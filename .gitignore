@@ -21,6 +21,7 @@ coverage/
 *.log
 *.jsonl
 !/eval/dataset.jsonl
+!/eval/rag_dataset.jsonl
 logs/
 evidence/
 evaluation/

@@ -371,6 +371,15 @@ def main():
     print(f"API docs: http://{args.host}:{args.port}/docs")
     print("Authentication: " + os.environ["BA091_AUTH_MODE"])
     print("LLM access: " + os.environ["BA091_LLM_ACCESS"])
+    from dialogue.provider import model_configured, model_settings
+    from features import enabled as feature_enabled
+
+    _, llm_base, llm_model = model_settings()
+    llm_mode = os.environ.get("LLM_PROVIDER", "openai").strip().lower() or "openai"
+    print(
+        f"LLM provider: {llm_mode} / model={llm_model or 'unset'} / base={llm_base} / configured={model_configured()}"
+    )
+    print(f"RAG: enabled={feature_enabled('rag')}")
     print("Ctrl+C to stop. No business task is resumed automatically.")
     import uvicorn
 

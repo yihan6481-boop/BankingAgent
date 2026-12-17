@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { request } from '../api/client'
 import { api } from '../api'
 import type { CategorySpendingData, MonthlySpendingData, UiResult } from '../types'
@@ -13,6 +13,13 @@ function currentMonth() {
   )
 }
 const yuan = (num: number) => '¥' + num.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+const categoryNames = new Map([
+  ['groceries', '食品杂货'], ['transport', '交通'], ['transportation', '交通'], ['food', '餐饮'],
+  ['dining', '餐饮'], ['shopping', '购物'], ['entertainment', '娱乐'], ['utilities', '生活缴费'],
+  ['housing', '住房'], ['healthcare', '医疗健康'], ['medical', '医疗健康'], ['education', '教育'],
+  ['travel', '旅行'], ['subscriptions', '订阅'], ['subscription', '订阅'], ['transfer', '转账'],
+  ['wealth_buy', '理财申购'], ['investment', '投资'], ['other', '其他'], ['unknown', '未分类'],
+])
 
 export function BillsHub({
   sid,
@@ -30,26 +37,32 @@ export function BillsHub({
 }) {
   const [selectedTransaction, setSelectedTransaction] = useState<number | null>(null)
   const [month, setMonth] = useState(currentMonth)
+  const [refresh, setRefresh] = useState(0)
+  const validMonth = /^\d{4}-(0[1-9]|1[0-2])$/.test(month)
+  const generation = useRef(0)
+  const [summaryError, setSummaryError] = useState('')
   const [summary, setSummary] = useState<{
     income_cents: number
     expense_cents: number
     refund_cents: number
     count: number
   } | null>(null)
-  useEffect(() => {
+  useLayoutEffect(() => {
     let live = true
     setSummary(null)
+    setSummaryError('')
+    if (!validMonth) return
     void request<any>(`/me/mobile/monthly-summary?month=${month}`, sid)
       .then(v => {
         if (live) setSummary(v)
       })
       .catch(e => {
-        if (live) setError(e.message)
+        if (live) setSummaryError(e.message || '收支概况读取失败，请重试。')
       })
     return () => {
       live = false
     }
-  }, [sid, month])
+  }, [sid, month, refresh, validMonth])
 
   const [spending, setSpending] = useState<MonthlySpendingData | null>(null)
   const [categories, setCategories] = useState<CategorySpendingData | null>(null)
@@ -58,38 +71,49 @@ export function BillsHub({
   const [error, setError] = useState('')
   const [pending, setPending] = useState(false)
 
-  const load = async () => {
-    if (pending || busy) return
-    setPending(true)
+  useLayoutEffect(() => {
+    const id = ++generation.current
+    setPending(validMonth)
     setSpending(null)
     setCategories(null)
     setLedger(null)
+    setSelectedTransaction(null)
     setCategoryError('')
     setError('')
-    try {
-      const data = await api.read(sid, 'get_monthly_spending', { month })
-      if (data.error?.code === 'query_authorization_required') {
-        setError('此项查询需要单次授权，请使用下方“完整账单业务”入口。')
+    if (!validMonth) return
+    void load()
+    return () => { generation.current++ }
+
+    async function load() {
+      try {
+        const data = await api.read(sid, 'get_monthly_spending', { month })
+        if (generation.current !== id) return
+        if (data.error?.code === 'query_authorization_required') {
+          setError('此项查询需要单次授权，请使用下方“完整账单业务”入口。')
+          return
+        }
+        if (data.status === 'failed' || data.result?.kind !== 'monthly_spending') {
+          setError(data.message || '查询未完成')
+          return
+        }
+        setSpending(data.result.data)
+      } catch (e) {
+        if (generation.current === id) setError(e instanceof Error ? e.message : '账单连接失败，请重试。')
         return
+      } finally {
+        if (generation.current === id) setPending(false)
       }
-      if (data.status === 'failed' || data.result?.kind !== 'monthly_spending') {
-        setError(data.message || '查询未完成')
-        return
-      }
-      setSpending(data.result.data)
       try {
         const c = await api.read(sid, 'get_category_spending', { month })
-        if (c.result?.kind === 'category_spending' && c.status === 'success') setCategories(c.result.data)
+        if (generation.current !== id) return
+        if (c.error?.code === 'query_authorization_required') setCategoryError('分类查询需要单次授权，请进入完整账单业务。')
+        else if (c.result?.kind === 'category_spending' && c.status === 'success') setCategories(c.result.data)
         else setCategoryError('部分数据：月度支出已读取，分类查询未完成。请重试查询。')
       } catch {
-        setCategoryError('部分数据：分类连接失败，月度支出仍可查看。')
+        if (generation.current === id) setCategoryError('部分数据：分类连接失败，月度支出仍可查看。')
       }
-    } catch (e) {
-      setError(e instanceof Error ? e.message : '账单连接失败，请检查后端。')
-    } finally {
-      setPending(false)
     }
-  }
+  }, [sid, month, refresh, validMonth])
 
   const categoriesList = categories
     ? Object.entries(categories.categories)
@@ -114,18 +138,10 @@ export function BillsHub({
           id="bill-month"
           aria-label="账单月份"
           type="month"
-          disabled={pending}
           value={month}
-          onChange={e => {
-            setMonth(e.target.value)
-            setSpending(null)
-            setCategories(null)
-            setLedger(null)
-            setError('')
-            setCategoryError('')
-          }}
+          onChange={e => setMonth(e.target.value)}
         />
-        <button className="mobile-primary" disabled={busy || pending || !month} aria-busy={pending} onClick={() => void load()}>
+        <button className="mobile-primary" disabled={busy || pending || !validMonth} aria-busy={pending} onClick={() => setRefresh(v => v + 1)}>
           {pending ? '查询中…' : '查询账单'}
         </button>
       </div>
@@ -146,6 +162,7 @@ export function BillsHub({
         </div>
       )}
 
+      {summaryError && <div className="mobile-warning" role="alert">{summaryError}</div>}
       {error && (
         <div className="mobile-warning" role="alert">
           {error}
@@ -187,7 +204,7 @@ export function BillsHub({
                 return (
                   <div className="spend-row" key={name}>
                     <div>
-                      <span>{name}</span>
+                      <span>{categoryNames.get(name.toLowerCase()) || name}</span>
                       <span className="spend-row-meta">
                         <span className="spend-row-share">{share}%</span>
                         <strong>{yuan(stat.amount)}</strong>
@@ -200,26 +217,28 @@ export function BillsHub({
                 )
               })
             ) : (
-              <p className="muted-copy">没有可展示的分类数据。</p>
+              !categoryError && <p className="muted-copy" role="status">{categories ? '没有可展示的分类数据。' : '分类加载中…'}</p>
             )}
           </div>
         </>
       ) : (
         <div className="white-tile bills-empty">
           <MobileIcon name="chart" size={30} />
-          <strong>{error ? '账单暂不可用' : '选择月份后点击查询'}</strong>
-          <p>不会填充虚构图表。查询成功后展示支出统计与前五分类分布。</p>
+          <strong>{error ? '账单暂不可用' : '请选择账单月份'}</strong>
+          <p>查询成功后展示支出统计与前五分类分布。</p>
         </div>
       )}
 
       <div className="white-tile bill-action-list">
         <button
-          disabled={busy || pending}
+          disabled={busy || pending || !validMonth}
           onClick={async () => {
+            const id = generation.current
             setPending(true)
             setError('')
             try {
               const out = await api.read(sid, 'get_transactions_by_month', { month })
+              if (generation.current !== id) return
               if (out.status === 'success' && out.result?.kind === 'transaction_list') setLedger(out.result)
               else
                 setError(
@@ -228,9 +247,9 @@ export function BillsHub({
                     : out.message || '流水查询失败',
                 )
             } catch {
-              setError('流水连接失败，请重试。')
+              if (generation.current === id) setError('流水连接失败，请重试。')
             } finally {
-              setPending(false)
+              if (generation.current === id) setPending(false)
             }
           }}
         >
@@ -239,11 +258,11 @@ export function BillsHub({
           <MobileIcon name="chevron" size={16} />
         </button>
         <button
-          disabled={busy || pending}
+          disabled={busy || pending || !validMonth}
           onClick={() => onChat(`分析${month}银行流水的收入、支出和主要消费类别，不包含上传账单`)}
         >
           <MobileIcon name="spark" size={20} />
-          <span>让 AI 助手解读本月收支</span>
+          <span>让 AI 助手解读{month === currentMonth() ? '本月' : month}收支</span>
           <MobileIcon name="chevron" size={16} />
         </button>
         {onPayments && (

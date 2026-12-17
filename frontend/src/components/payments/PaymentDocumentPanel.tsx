@@ -67,8 +67,10 @@ function ItemRow({ item, checked, onCheck, amountText, onAmount }: {
   </article>
 }
 
-export function PaymentDocumentPanel({ sid, userId, busy, resolution, onOpenTasks, onPrepared,onInvoice,recipientPanel }: {
+export function PaymentDocumentPanel({ sid, userId, busy, resolution, onOpenTasks, onPrepared,onInvoice,recipientPanel,recognitionAvailable,recognitionStatusKnown=true }: {
   sid: string
+  recognitionAvailable?: boolean
+  recognitionStatusKnown?: boolean
   /** Authenticated user id; the pending request identity is bound to it. */
   userId: number
   busy: boolean
@@ -177,13 +179,13 @@ export function PaymentDocumentPanel({ sid, userId, busy, resolution, onOpenTask
       }
       setNotice(created.repeated_upload
         ? '这张图片已存在，已打开本人已有单据结果；未重复识别，也不会重复付款。'
-        : `已上传并回读单据（rev ${latest.revision}）${latest.replayed ? '，本次为同键回读' : ''}。点击“提取票据信息”后逐项核对。`)
+        : `已上传并回读单据（rev ${latest.revision}）${latest.replayed ? '，本次为同键回读' : ''}。${recognitionAvailable === false ? '请对照原图补充可编辑字段，并核对已有信息。' : '点击“提取票据信息”后逐项核对。'}`)
       await refresh()
     } catch (e) { fail(e, '上传未完成；结果未知时请刷新本人单据列表核对，不要重复上传。') }
     finally { lock.current = false; if (alive.current) setWorking(false) }
   }
   async function extract() {
-    if (!doc || lock.current) return
+    if (recognitionAvailable === false || !doc || lock.current) return
     lock.current = true; setWorking(true); setError(null); setNotice('正在提取单据信息…')
     try {
       const value = await payments.extract(sid, doc)
@@ -416,8 +418,9 @@ export function PaymentDocumentPanel({ sid, userId, busy, resolution, onOpenTask
       <details className="muted-copy"><summary>单据来源与版本</summary><p>状态：{doc.state}；版本 {doc.revision}；{doc.ready ? '已具备准备条件' : '仍需核对'}。单据编号 {doc.document_id}；版本摘要 {doc.digest.slice(0, 12)}…；版本变化使旧核对与授权失效。</p></details>
       {image && <img className="payment-image" src={image} alt="当前本人缴费单据原图" />}
       {doc.state === 'extracting' && <p role="status" className="task-notice">服务端正在识别（租期 90 秒）。如超过租期仍未完成，可重新读取单据后再触发识别。</p>}
-      <button type="button" className="primary" disabled={busy || working || !extractAllowed(doc.state)} onClick={() => void extract()}>{doc.state === 'extraction_failed' ? '重新提取票据信息' : '提取票据信息'}</button>
-      {!extractAllowed(doc.state) && doc.state !== 'extracting' && <p className="text-xs text-slate-500">当前状态不允许重新提取；已人工核对的内容不会被识图覆盖。</p>}
+      {recognitionAvailable !== false && <button type="button" className="primary" disabled={busy || working || !extractAllowed(doc.state)} onClick={() => void extract()}>{doc.state === 'extraction_failed' ? '重新提取票据信息' : '提取票据信息'}</button>}
+      {recognitionAvailable === false && <p className="task-notice" role="status">{recognitionStatusKnown ? '单据自动提取暂不可用。' : '单据自动提取服务状态未能核实。'}你仍可核对已有信息并补充可编辑字段。</p>}
+      {recognitionAvailable !== false && !extractAllowed(doc.state) && doc.state !== 'extracting' && <p className="text-xs text-slate-500">当前状态不允许重新提取；已人工核对的内容不会被识图覆盖。</p>}
       {duplicate?.text && <p role="alert" className={duplicate.tone === 'bad' ? 'mobile-error' : duplicate.tone === 'warn' ? 'mobile-warning' : 'task-notice'}>{duplicate.text}</p>}
       {!!blocking.length && <div className="payment-issues" aria-label="服务端阻断"><h4>服务端阻断原因（未解决前不能准备付款）</h4>{blocking.map(b => <p key={b.code}>{b.text}</p>)}</div>}
       <dl className="payment-fields">
@@ -464,7 +467,8 @@ export function PaymentDocumentPanel({ sid, userId, busy, resolution, onOpenTask
           <p className="text-xs text-slate-500">清除只影响本标签页的请求键记录，不会取消服务端准备/任务；如服务端仍有记录，以任务区为准。不会保存密码、TOTP 或确认令牌。</p>
         </div>}
       </section>}
-      {doc.kind==='invoice'&&<section className="security-card"><h3>发票记账核对</h3><p>发票不证明付款成功。导入后默认“待支付 / 未核实”，不会扣款，也不会自动计入已支付支出。</p><button className="primary full-width" disabled={busy||working||dirty||!doc.user_confirmed_own_bill} onClick={async()=>{setWorking(true);try{const v=await request<{document:{document_id:string}}>(`/me/mobile/invoices/${doc.document_id}/bookkeeping`,sid,'POST',{revision:doc.revision,digest:doc.digest});onInvoice?.(v.document.document_id)}catch(e){fail(e,'发票记账核对未完成')}finally{setWorking(false)}}}>进入记账核对</button></section>}
+      {doc.kind==='invoice'&&!onInvoice&&<p className="task-notice">{recognitionStatusKnown ? '发票记账服务暂不可用。' : '发票记账服务状态未能核实。'}你仍可核对并保存这张单据。</p>}
+      {doc.kind==='invoice'&&onInvoice&&<section className="security-card"><h3>发票记账核对</h3><p>发票不证明付款成功。导入后默认“待支付 / 未核实”，不会扣款，也不会自动计入已支付支出。</p><button className="primary full-width" disabled={busy||working||dirty||!doc.user_confirmed_own_bill} onClick={async()=>{setWorking(true);try{const v=await request<{document:{document_id:string}}>(`/me/mobile/invoices/${doc.document_id}/bookkeeping`,sid,'POST',{revision:doc.revision,digest:doc.digest});onInvoice?.(v.document.document_id)}catch(e){fail(e,'发票记账核对未完成')}finally{setWorking(false)}}}>进入记账核对</button></section>}
       <section className="payment-prepare" aria-label="准备付款">
         <h4>准备付款（复用现有转账草稿与任务）</h4>
         {recipientPanel}

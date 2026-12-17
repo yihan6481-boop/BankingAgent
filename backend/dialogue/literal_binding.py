@@ -8,6 +8,17 @@ Only the current authenticated turn and the proposed structured input are used.
 from decimal import Decimal, InvalidOperation
 import re
 
+# A bare decimal is the only accepted numeric transfer literal. Never treat
+# the suffix of a grouped number, a sign or a second unit as a new amount.
+AMBIGUOUS_AMOUNT = re.compile(
+    r"(?:CNY|yuan)\s*(?:[+\-−－]\s*\d|\d+(?:\s*[,，．'’_]\s*|\s+)\d+|\d+\.\d{3,})|"
+    r"(?:[+\-−－负]|(?<!\d)[.．])\s*\d+(?:\.\d+)?\s*(?:元|块钱?|CNY|yuan)|"
+    r"\d(?:\s*[,，．'’_]\s*|\s+)\d+(?:\.\d+)?\s*(?:元|块钱?|CNY|yuan)|"
+    r"\d+\.\d{3,}\s*(?:元|块钱?|CNY|yuan)|"
+    r"\d\s*(?:元|块钱?)\s*(?:又\s*)?[\d零一二三四五六七八九十两]+(?:\s*(?:角|毛|分))?",
+    re.I,
+)
+
 _COMPLEX = re.compile(
     r"不|别|排除|除了|并非|上次|刚才|之前|曾|说|例如|假设|如果|或者|同时|分别|对比|比较|[“”「」\"\n]"
 )
@@ -56,6 +67,27 @@ def date_projection(text, p):
 
 
 def contradiction(text, name, args, p=None):
+    if isinstance(text, str) and name == "get_monthly_cash_flow_report":
+        from .periods import split_goals, trend_months
+
+        selected = trend_months(text)
+        if selected:
+            goals = split_goals(text)
+            if len(goals) == 1:
+                if args.get("month") not in selected:
+                    return "request_scope_conflict"
+            else:
+                # Explicit months from an independent goal must not constrain
+                # the other goal's three business-calendar reports.
+                if args.get("month") in selected:
+                    return None
+                text = "，".join(goal for goal in goals if not trend_months(goal))
+    if (
+        isinstance(text, str)
+        and name in {"transfer_create", "transfer_patch", "transfer_money", "task_modify"}
+        and AMBIGUOUS_AMOUNT.search(text)
+    ):
+        return "semantic_intent_uncertain"
     if not isinstance(text, str) or _COMPLEX.search(text):
         return None
     periods = []
@@ -139,7 +171,7 @@ def contradiction(text, name, args, p=None):
     # Only an explicit single amount followed by currency, attached to a
     # transfer/amount clause; unrelated product prices are not amount bindings.
     anchors = re.findall(
-        r"(?:转(?:账)?|汇(?:款)?|金额(?:为|是)?|改(?:成|为)?)\s*([0-9]+(?:\.[0-9]{1,2})?)\s*元",
+        r"(?:转(?:账)?|汇(?:款)?|金额(?:为|是)?|改(?:成|为)?)\s*([0-9]+(?:\.[0-9]{1,2})?)\s*(?:元|块钱?)",
         text,
     )
     if len(anchors) == 1 and not amounts and name in {"transfer_create", "transfer_money"}:

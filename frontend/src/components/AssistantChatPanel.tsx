@@ -32,6 +32,7 @@ export function ChatPanel({
   setMode,
   children,
   top,
+  taskReview,
   composerTools,
   draft: input,
   setDraft: setInput,
@@ -50,6 +51,9 @@ export function ChatPanel({
   paused = false,
   sid = '',
   voiceScope = '',
+  serverVoiceAvailable,
+  recognitionAvailable,
+  capabilitiesChecked = true,
   onReadingChange,
   onAccount,
   accountBusy = false,
@@ -66,6 +70,7 @@ export function ChatPanel({
   history?: ChatHistoryProps
   children?: ReactNode
   top?: ReactNode
+  taskReview?: ReactNode
   composerTools?: ReactNode
   name?: string
   onShortcut?: (target: string) => void
@@ -76,6 +81,9 @@ export function ChatPanel({
   paused?: boolean
   sid?: string
   voiceScope?: string
+  serverVoiceAvailable?: boolean
+  recognitionAvailable?: boolean
+  capabilitiesChecked?: boolean
   onReadingChange?: (hidden: boolean) => void
   onHistory?: () => void
   onProfile?: () => void
@@ -146,10 +154,10 @@ export function ChatPanel({
   }, [])
 
   useEffect(() => {
-    if (!sid) return
+    setCapabilities(null)
+    if (!sid || !capabilitiesChecked || serverVoiceAvailable === false) return
     const controller = new AbortController(),
       timer = setTimeout(() => controller.abort(), 6000)
-    setCapabilities(null)
     void voiceCapabilities(sid, controller.signal)
       .then(v => {
         if (!controller.signal.aborted) setCapabilities(v)
@@ -162,7 +170,7 @@ export function ChatPanel({
       controller.abort()
       clearTimeout(timer)
     }
-  }, [sid])
+  }, [sid, capabilitiesChecked, serverVoiceAvailable])
 
   useEffect(() => {
     recognition.current?.cancel()
@@ -198,7 +206,7 @@ export function ChatPanel({
     }
   }
 
-  const beginVoice = (e: React.PointerEvent<HTMLButtonElement>) => {
+  const beginVoice = (e?: React.PointerEvent<HTMLButtonElement>) => {
     if (recognition.current) return
     const Speech = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
     if (!window.isSecureContext) {
@@ -206,7 +214,15 @@ export function ChatPanel({
       return
     }
     const mime = recordingMime(window.MediaRecorder, capabilities?.accepted_mime_types || [])
-    const useRecorded = channel === 'recorded' || !Speech
+    const useRecorded = !Speech || (channel === 'recorded' && capabilitiesChecked && serverVoiceAvailable !== false)
+    if (useRecorded && !capabilitiesChecked) {
+      setVoiceNote('暂未取得录音转写状态。你可以打字，或使用手机键盘的语音输入。')
+      return
+    }
+    if (useRecorded && serverVoiceAvailable === false) {
+      setVoiceNote('录音转写暂不可用，可继续打字，或使用手机键盘的语音输入。')
+      return
+    }
     if (useRecorded && (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder)) {
       setVoiceNote('当前环境不支持语音识别或网页录音，可继续打字，或尝试手机键盘自带的语音输入。')
       return
@@ -222,12 +238,12 @@ export function ChatPanel({
       return
     }
     try {
-      e.currentTarget.setPointerCapture(e.pointerId)
+      if (e) e.currentTarget.setPointerCapture(e.pointerId)
     } catch {
       setVoiceNote('当前页面未能保持按住手势，请重试或继续打字。')
       return
     }
-    startY.current = e.clientY
+    startY.current = e?.clientY ?? 0
     const owner = { sid, voiceScope }
     const owns = () =>
       latest.current.sid === owner.sid &&
@@ -323,7 +339,7 @@ export function ChatPanel({
                 type="button"
                 className="account-badge account-trigger"
                 aria-label="切换账户"
-                title="切换或登录账户"
+                title={name + " · 切换或登录账户"}
                 disabled={accountBusy}
                 onClick={onAccount}
               >
@@ -352,8 +368,8 @@ export function ChatPanel({
         </div>
       </div>
 
+      {top}
       <div ref={scroll} className="modern-chat-feed" tabIndex={0} aria-label="聊天消息">
-        {top}
         {!messages.length && (
           <div className="assistant-landing">
             <div className="assistant-greeting">
@@ -370,7 +386,7 @@ export function ChatPanel({
                 [
                   ['transfer', 'transfer', '智能转账', '向联系人或卡号付款'],
                   ['bill', 'receipt', '账单分析', '查看月度收支与分类'],
-                  ['billvision', 'camera', '单据识图', '识别缴费单或账单入账'],
+                  ['billvision', 'camera', recognitionAvailable === false ? '单据核对' : '单据识图', recognitionAvailable === false ? '手工录入与查看历史' : '识别缴费单或账单入账'],
                   ['wealth', 'wallet', '理财产品', '浏览四类产品并对比'],
                 ] as const
               ).map(([target, icon, title, desc]) => (
@@ -434,6 +450,7 @@ export function ChatPanel({
             onNext={!loading && i === messages.length - 1 ? () => void onSend('下一页') : undefined}
           />
         ))}
+        {taskReview}
         {children}
       </div>
 
@@ -521,6 +538,11 @@ export function ChatPanel({
                 title={voice ? '切换文字输入' : '按住说话'}
                 onClick={() => {
                   endVoice(true)
+                  const browserVoice = !!((window as any).SpeechRecognition || (window as any).webkitSpeechRecognition)
+                  if (!voice && (!capabilitiesChecked || serverVoiceAvailable === false) && !browserVoice) {
+                    setVoiceNote(capabilitiesChecked ? '当前语音输入不可用，可继续打字，或使用手机键盘的语音输入。' : '暂未取得录音转写状态。你可以打字，或使用手机键盘的语音输入。')
+                    return
+                  }
                   setVoice(!voice)
                   setVoiceNote('')
                 }}
@@ -533,6 +555,17 @@ export function ChatPanel({
                   className="hold-to-talk"
                   aria-label="按住说话"
                   onPointerDown={beginVoice}
+                  onKeyDown={e => {
+                    if (e.key !== ' ' && e.key !== 'Enter') return
+                    e.preventDefault()
+                    if (!e.repeat) beginVoice()
+                  }}
+                  onKeyUp={e => {
+                    if (e.key !== ' ' && e.key !== 'Enter') return
+                    e.preventDefault()
+                    endVoice()
+                  }}
+                  onBlur={() => endVoice(true)}
                   onPointerUp={() => endVoice()}
                   onPointerCancel={() => endVoice(true)}
                   onPointerMove={e => {

@@ -75,9 +75,11 @@ def test_pg02_is_native_and_migration_is_discovered():
     source = Path(pg02.__file__).read_text(encoding="utf-8")
     assert "sqlite3" not in source
     assert not hasattr(pg02, "translate")
-    migration = load_migrations()[-1]
-    assert migration.name == "0031_opaque_session_tokens.sql"
-    assert "WHERE s.token_hash=$1" in migration.sql
+    migrations = load_migrations()
+    by_name = {m.name: m for m in migrations}
+    assert "0031_opaque_session_tokens.sql" in by_name
+    assert "WHERE s.token_hash=$1" in by_name["0031_opaque_session_tokens.sql"].sql
+    assert migrations[-1].name == "0033_kb_v2_parent_child_and_user_rls.sql"
 
 
 def test_me_and_logout_use_only_opaque_token(monkeypatch):

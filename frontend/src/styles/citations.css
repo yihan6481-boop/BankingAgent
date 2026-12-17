@@ -1,0 +1,29 @@
+.kb-citation-card .kb-citation-toggle {
+  flex-wrap: wrap;
+}
+
+.kb-citation-card .kb-citation-toggle-left {
+  flex: 1 1 260px;
+}
+
+.kb-citation-card .kb-citation-icon {
+  flex-shrink: 0;
+}
+
+.kb-citation-card .kb-citation-title-wrap small,
+.kb-citation-card .kb-technical summary {
+  color: var(--ink-secondary);
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.kb-citation-card .kb-technical summary {
+  cursor: pointer;
+  padding: 8px 0;
+}
+
+.kb-citation-card :is(.kb-citation-group, .kb-hit-list, .kb-hit-item, .kb-technical) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

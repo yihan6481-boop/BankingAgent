@@ -12,6 +12,7 @@ PLUGIN_PATHS = {
     "assistance": "/api/seat/login",
     "voice": "/api/me/voice/capabilities",
     "billvision": "/api/me/bills",
+    "rag": "/api/me/kb/documents",
 }
 
 

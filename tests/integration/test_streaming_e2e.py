@@ -192,6 +192,110 @@ def test_transfer_stream_only_prepares_a_bound_preview(api, streaming_api, owner
     assert account_snapshot(owner_connection) == after
 
 
+def test_natural_transfer_preview_then_cancel_without_debit(api, streaming_api, owner_connection):
+    _, headers = login(api, ALICE)
+    path = dialogue_path(api, headers)
+    before = account_snapshot(owner_connection)
+    body = dict(
+        client_message_id="plain-preview",
+        message="用尾号0901的卡给 Lin 转账10元，先生成转账预览。",
+    )
+    frames = list(stream_turn(streaming_api, path, headers, body))
+    turn = frames[-1]["dialogue"]["turns"][-1]
+    assert turn["status"] == "completed", turn["answer"]
+    assert [c["name"] for c in turn["calls"]][-1:] == ["task_prepare"], turn["answer"]
+    assert frames[-2].get("server_generated"), turn["answer"]
+    assert "预览" in turn["answer"] and "未扣款" in turn["answer"]
+    assert all(value in turn["answer"] for value in ("0901", "Lin", "10.00元"))
+    assert "草稿已保存" not in turn["answer"]
+    task = checked(api.get(f"{path}/ui-state", headers=headers))["task"]
+    assert task["preview"] and task["task"]["status"] == "waiting"
+    tid = task["task"]["task"]["task_id"]
+    cancel = dict(revision=task["task"]["revision"], action="cancel")
+    url = f"{path}/tasks/{tid}/action"
+    result = checked(api.post(url, headers=headers, json=cancel))
+    assert result["task"]["status"] == "cancelled"
+    assert result["task"]["task"]["task_id"] == tid
+    assert account_snapshot(owner_connection) == before
+    replay = list(stream_turn(streaming_api, path, headers, body))
+    assert [frame["type"] for frame in replay] == ["accepted", "complete"]
+    assert replay[-1]["dialogue"]["turns"][-1]["id"] == turn["id"]
+    assert account_snapshot(owner_connection) == before
+
+
+def test_cancel_never_overwrites_unknown_operation(
+    api, streaming_api, owner_connection, monkeypatch
+):
+    from lifecycle import service
+
+    _, headers = login(api, ALICE)
+    path = dialogue_path(api, headers)
+    before = account_snapshot(owner_connection)
+    body = dict(
+        client_message_id="unknown-outcome",
+        message="用尾号0901的卡给 Lin 转账10元，先生成转账预览。",
+    )
+    list(stream_turn(streaming_api, path, headers, body))
+    task = checked(api.get(f"{path}/ui-state", headers=headers))["task"]
+    assert task["preview"]
+    tid = task["task"]["task"]["task_id"]
+    original = service.reconcile
+
+    def unknown(record):
+        # Simulate losing the submission result before the user's cancellation.
+        assert record.task.task_id == tid
+        record.operations[record.task.steps[0].step_id].state = "unknown"
+        return original(record)
+
+    monkeypatch.setattr(service, "reconcile", unknown)
+    response = checked(
+        api.post(
+            f"{path}/tasks/{tid}/action",
+            headers=headers,
+            json=dict(revision=task["task"]["revision"], action="cancel"),
+        )
+    )
+    assert response["task"]["status"] == "manual"
+    assert response["task"]["task"]["steps"][0]["status"] != "cancelled"
+    assert not response.get("preview")
+    assert account_snapshot(owner_connection) == before
+
+
+def test_home_and_bill_questions_stream_verified_months(api, streaming_api):
+    from dialogue.periods import relative_month
+
+    _, headers = login(api, ALICE)
+    path = dialogue_path(api, headers)
+    for index, (message, expected) in enumerate(
+        [
+            ("帮我看看本月支出与主要分类", [relative_month()]),
+            ("那上个月呢？", [relative_month(-1)]),
+            ("分析一下我近期的结余趋势", [relative_month(n) for n in (-3, -2, -1)]),
+            (
+                f"分析{relative_month()}银行流水的收入、支出和主要消费类别，不包含上传账单",
+                [relative_month()],
+            ),
+        ]
+    ):
+        frames = list(
+            stream_turn(
+                streaming_api,
+                path,
+                headers,
+                dict(client_message_id=f"home-query-{index}", message=message),
+            )
+        )
+        turn = frames[-1]["dialogue"]["turns"][-1]
+        assert turn["status"] == "completed", turn["answer"]
+        assert frames[-2].get("server_generated"), (index, turn["answer"])
+        assert "".join(f["text"] for f in frames if f["type"] == "delta") == turn["answer"]
+        assert {call["arguments"]["month"] for call in turn["calls"]} == set(expected)
+        if index in {0, 3}:
+            assert "36.04" in turn["answer"] and "27.03" in turn["answer"]
+        if index == 2:
+            assert "不足" in turn["answer"]
+
+
 def test_stream_rejects_another_tenants_dialogue(api, streaming_api, owner_connection):
     _, alice_headers = login(api, ALICE)
     _, bob_headers = login(api, BOB)

@@ -5,7 +5,7 @@ import type { BillDocument, BillResult, BillRow, BillSummary, BillValue } from '
 
 const states: Record<string, string> = {uploaded: '待识别', recognizing: '识别中', recognition_failed: '识别失败，可重试', review: '待核对保存', confirmed: '已确认保存', unsupported: '图片不支持'}
 const problems: Record<string, string> = {missing_date: '日期：请填写原图明确年份；无法确认请排除此行', missing_merchant: '商户：请补全商户名称', missing_amount_cents: '金额：请填写图片可确认的金额（元）', missing_currency: '币种：请核实币种', unknown_currency: '币种未知，请核实', unknown_direction: '收支方向：请选择收入或支出', unknown_kind: '交易类型：请选择购买、退款等', unknown_status: '交易状态：请选择原图状态', unknown_precision: '时间精度：请选择日期或具体时间', missing_time: '时间缺失：请填写原图时间或选择仅日期', purchase_direction_conflict: '购买应为支出，请核实', refund_direction_conflict: '退款应为收入，请核实'}
-export function BillVisionPanel({sid, onBusy, onExpired, onChanged,initialDocumentId}: {sid: string; onBusy: (v: boolean) => void; onExpired: () => void; onChanged?: () => void;initialDocumentId?:string}) {
+export function BillVisionPanel({sid, onBusy, onExpired, onChanged,initialDocumentId,recognitionAvailable}: {sid: string; onBusy: (v: boolean) => void; onExpired: () => void; onChanged?: () => void;initialDocumentId?:string;recognitionAvailable?:boolean}) {
   const [list, setList] = useState<BillSummary[]>([]), [more, setMore] = useState(false)
   const [doc, setDoc] = useState<BillDocument | null>(null), [rows, setRows] = useState<BillRow[]>([])
   const [amounts, setAmounts] = useState<Record<string, string>>({}), [platform, setPlatform] = useState('unknown')
@@ -42,8 +42,9 @@ export function BillVisionPanel({sid, onBusy, onExpired, onChanged,initialDocume
   useEffect(() => { void run(async()=>{await refreshList();if(initialDocumentId){await show(await bills.select(sid,initialDocumentId),true);setMessage('发票已进入记账核对，付款状态未核实。请核对日期、金额与重复记录后再明确导入；此流程不会扣款。')}}) }, [sid,initialDocumentId])
   function changed() { setDirty(true); pending.current = null; setResult(null); setAnswer(''); setMessage('修改尚未保存；点击确认保存后按新内容重新核对导入。') }
   function update(id: string, field: keyof BillValue, value: unknown) { changed(); setRows(prev => prev.map(r => r.row_id === id ? {...r, reviewed: false, value: {...r.value, [field]: value}} : r)) }
-  async function recognize(d: BillDocument) { setMessage('正在识别图片，请稍候…'); const v = await bills.recognize(sid, d); onChanged?.(); paint(v); setMessage(v.rows.length ? '识别完成，请对照原图核对明细。' : '图片未识别出支持的交易，请更换微信或支付宝账单图片。'); await refreshList() }
+  async function recognize(d: BillDocument) { if (recognitionAvailable === false) return; setMessage('正在识别图片，请稍候…'); const v = await bills.recognize(sid, d); onChanged?.(); paint(v); setMessage(v.rows.length ? '识别完成，请对照原图核对明细。' : '图片未识别出支持的交易，请更换微信或支付宝账单图片。'); await refreshList() }
   async function selectFile(file: File) {
+    if (recognitionAvailable === false) return
     if (!['image/png', 'image/jpeg'].includes(file.type) || file.size > 10 * 1024 * 1024) throw Error('请选择10MiB以内PNG/JPEG图片。')
     URL.revokeObjectURL(imageRef.current); imageRef.current = ''; setImage(''); setDoc(null); setRows([]); pending.current = null
     setResult(null); setAnswer(''); setMessage('正在上传图片…')
@@ -90,10 +91,10 @@ export function BillVisionPanel({sid, onBusy, onExpired, onChanged,initialDocume
   }
   return <section className="p-3 space-y-3 text-sm" aria-label="账单识别面板" aria-busy={busy}>
     <div className="eyebrow">上传账单 · 独立数据来源</div><h2 className="mobile-heading">图片账单</h2><ol className="review-steps" aria-label="账单处理步骤"><li aria-current={!doc?'step':undefined}>1 上传</li><li aria-current={doc&&!result?'step':undefined}>2 核对原图</li><li aria-current={result?'step':undefined}>3 保存结果</li></ol>{dirty&&<p className="unsaved-notice" role="status">有未保存修改。切换页面会保留本次编辑；关闭页面前请先核对并保存。</p>}<p className="text-xs text-slate-500">上传数据独立于银行流水。仅本人已确认记录参与统计，退款单列；不授权付款。</p>
-    <p id="bill-status" role="status" className="p-2 bg-sky-50 whitespace-pre-wrap">{message}</p>
+    <p id="bill-status" role="status" className="p-2 bg-sky-50 whitespace-pre-wrap">{recognitionAvailable === false && !doc ? '图片识别暂不可用。你仍可打开已保存的批次核对或查看结果。' : message}</p>
     {error && <p ref={errorRef} role="alert" className="p-2 bg-rose-50 text-rose-700 whitespace-pre-wrap">{error}</p>}
     <fieldset disabled={busy} className="space-y-3">
-      <label className="block">选择账单图片（自动识别）<input id="bill-file" className="w-full" type="file" accept="image/png,image/jpeg" onChange={e => { if(dirty&&!window.confirm('当前修改尚未保存，是否放弃并上传其他图片？')){e.target.value='';return}; const f = e.target.files?.[0]; e.target.value = ''; if (f) void run(() => selectFile(f)) }} /></label>
+      {recognitionAvailable !== false && <label className="block">选择账单图片（自动识别）<input id="bill-file" className="w-full" type="file" accept="image/png,image/jpeg" onChange={e => { if(dirty&&!window.confirm('当前修改尚未保存，是否放弃并上传其他图片？')){e.target.value='';return}; const f = e.target.files?.[0]; e.target.value = ''; if (f) void run(() => selectFile(f)) }} /></label>}
       <button className="secondary" onClick={() => void run(refreshList)}>刷新本人批次</button>
       <ul className="space-y-1" aria-label="本人已有批次">{list.map(d => <li key={d.document_id}><button className="secondary w-full text-left" data-bill-id={d.document_id} onClick={() => void run(async () => { await show(await bills.get(sid, d.document_id)); setMessage('已打开所选批次，原图与记录已回读。') })}>{d.created_at.slice(0, 16).replace('T', ' ')} · {states[d.state]} · {d.document_id.slice(-6)}</button></li>)}</ul>
       {more && <p>仅展示最近100个批次，更多批次可由已有API查询。</p>}
@@ -101,7 +102,7 @@ export function BillVisionPanel({sid, onBusy, onExpired, onChanged,initialDocume
         {doc.source_current===false&&<p className="mobile-warning" role="alert">原发票来源已修改或撤回，旧记账来源失效，未计入当前统计。请核对来源，明确删除旧导入后重新办理。</p>}
         <p data-bill-state={doc.state}>{states[doc.state]}{dirty ? ' · 页面有未保存修改' : ''}</p>
         {image && <img className="w-full max-h-96 object-contain border" src={image} alt="当前本人上传账单原图" />}
-        {['uploaded', 'recognition_failed', 'recognizing'].includes(doc.state) && <button className="primary" onClick={() => void run(() => recognize(doc))}>重试识别（将调用服务）</button>}
+        {recognitionAvailable !== false && ['uploaded', 'recognition_failed', 'recognizing'].includes(doc.state) && <button className="primary" onClick={() => void run(() => recognize(doc))}>重试识别（将调用服务）</button>}
         {doc.rows.length > 0 && <>
           <label className="block">来源平台<select className="field w-full" aria-label="来源平台" value={platform} onChange={e => { changed(); setPlatform(e.target.value) }}><option value="unknown">请核实来源</option><option value="wechat">微信</option><option value="alipay">支付宝</option><option value="invoice">发票（不证明已付款）</option></select></label>
           {rows.map((r, i) => <article className="border rounded-xl p-3 space-y-2 bg-white" key={r.row_id} data-bill-row={r.row_id}>

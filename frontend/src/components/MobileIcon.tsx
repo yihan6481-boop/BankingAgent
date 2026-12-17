@@ -5,9 +5,12 @@ import {
   ArrowRight,
   ArrowsLeftRight,
   Bell,
+  BookOpen,
   Brain,
   Camera,
+  CaretDown,
   CaretRight,
+  CaretUp,
   ChartBar,
   ChatCircleDots,
   Check,
@@ -24,6 +27,7 @@ import {
   List,
   ListChecks,
   LockKey,
+  MagnifyingGlass,
   Microphone,
   Moon,
   PaperPlaneRight,
@@ -34,6 +38,8 @@ import {
   Sparkle,
   SquaresFour,
   Sun,
+  Trash,
+  UploadSimple,
   User,
   Wallet,
   Warning,
@@ -78,6 +84,12 @@ export type MobileIconName =
   | 'lock'
   | 'warning'
   | 'file-text'
+  | 'book'
+  | 'search'
+  | 'upload'
+  | 'trash'
+  | 'caret-down'
+  | 'caret-up'
 
 const ICONS: Record<MobileIconName, ComponentType<IconProps>> = {
   home: House,
@@ -117,6 +129,12 @@ const ICONS: Record<MobileIconName, ComponentType<IconProps>> = {
   lock: LockKey,
   warning: Warning,
   'file-text': FileText,
+  book: BookOpen,
+  search: MagnifyingGlass,
+  upload: UploadSimple,
+  trash: Trash,
+  'caret-down': CaretDown,
+  'caret-up': CaretUp,
 }
 
 export function MobileIcon({
